@@ -1112,7 +1112,7 @@ export function AgentPanel({
           onNote={text => setDraft(current => [current, text].filter(Boolean).join("\n\n"))}
         />
         <div className="px-3">{diffs.map((quote, index) => <DiffAttachment key={index} quote={quote} onRemove={() => setDiffs(current => current.filter((_, at) => at !== index))} />)}</div>
-        <div className="flex items-stretch">
+        <div data-composer-row className="flex items-stretch">
           <input
             ref={picker}
             type="file"

@@ -83,6 +83,12 @@ html[data-scale-panes="on"] [data-task-panel] {
   }
 }
 
+@container agent-pane (max-width: 320px) {
+  [data-composer-row] { flex-wrap: wrap; }
+  [data-composer-row] > textarea { flex-basis: 100%; order: -1; border-inline: 0; }
+  [data-composer-row] > :last-child { margin-left: auto; }
+}
+
 /* The same palette read the other way round: warm still, but ink for
    paper. Nothing downstream names a colour, so this is the whole of it. */
 html[data-theme="dark"] {
