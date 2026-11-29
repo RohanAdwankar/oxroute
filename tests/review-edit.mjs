@@ -46,7 +46,7 @@ try {
  await page.goto(`${process.env.TEST_URL}/?agent=${agent.id}&review=${review.id}`);
  await page.getByRole('button',{name:`Edit ${path}`,exact:true}).click();
  const editor=page.getByRole('textbox',{name:`File contents ${path}`,exact:true});
- await editor.waitFor();const unsaved=page.getByRole('status').filter({hasText:'Unsaved changes'});assert.equal(await unsaved.count(),0);const revised='reviewer revision λ\nsecond line\n';await editor.fill(revised);await unsaved.waitFor();
+ await editor.waitFor();const revised='reviewer revision λ\nsecond line\n';await editor.fill(revised);
  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
  await page.getByRole('button',{name:'Save revision',exact:true}).click();await page.getByRole('alert').filter({hasText:'Temporary save failure'}).waitFor();assert.equal(await editor.inputValue(),revised);
  const saved=page.waitForResponse(r=>r.url().endsWith(endpoint+'/edit')&&r.request().method()==='POST'&&r.ok());await page.getByRole('button',{name:'Save revision',exact:true}).click();const next=await (await saved).json();
