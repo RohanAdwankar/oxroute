@@ -163,6 +163,11 @@ try{
  const notePolicy=JSON.parse(noteLine.slice(noteLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(turns.every(turn=>turn.input.some(input=>input.text?.includes(notePolicy))),'Focus and owner turns receive the same dedicated note write/readback contract');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(notePolicy)),`${scope} turns retain canonical note persistence guidance`);
+ const coordination=turn=>turn.input.find(input=>input.text?.startsWith('Prefer oxroute_internal'))?.text;
+ for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]]){
+  assert.ok(coordination(turn)?.includes(`agentId set to your own session ${focus.id}, targetId set to the intended other conversation's verified ID`),`${scope} Focus coordination guidance targets another conversation`);
+ }
+ assert.ok(turns.some(turn=>turn.threadId!==focusThread&&coordination(turn)?.includes(`targetId set to ${focus.id},`)),'Worker reports retain their supported Focus destination');
  const deliveryLine=hubSource.split('\n').find(line=>line.startsWith('const ARTIFACT_DELIVERY_GUIDANCE:'));
  const deliveryPolicy=JSON.parse(deliveryLine.slice(deliveryLine.indexOf('=')+1).trim().slice(0,-1));
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(deliveryPolicy)),`${scope} turns receive canonical delivery preferences and private evidence guidance`);
@@ -171,6 +176,11 @@ try{
  const intakePolicy=JSON.parse(intakeLine.slice(intakeLine.indexOf('=')+1).trim().slice(0,-1));
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(intakePolicy)),`${scope} turns receive canonical scoped intake guidance`);
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(responsePolicy)),`${scope} turns receive canonical consent response controls and scope guidance`);
+ const assessment=await api('/api/tasks',{agentId:focus.id,text:'Retained assessment'});
+ const savedNote=await api(`/api/tasks/${assessment.id}/notes`,{agentId:focus.id,text:'Current inspection retained with source context.'});
+ const retainedNote=(await api('/api/task-notes')).find(note=>note.id===savedNote.id);
+ assert.deepEqual(retainedNote,savedNote);assert.equal(retainedNote.taskId,assessment.id);assert.equal(retainedNote.agentId,focus.id);assert.equal(retainedNote.text,'Current inspection retained with source context.');
+ assert.deepEqual((await api('/api/tasks')).find(task=>task.id===assessment.id),assessment,'Internal note persistence preserves the owning task state');
  console.log(`Canonical inbox and decision policy captured unchanged in automatic, event and direct turns (${focusTurns().length} total).`);
  console.log('Direct requests take priority across a gated runtime resume, retain visible responses and scoped input, then resume durable background events without false fleet labels.');
  console.log('Urgent steering arrives once within the active turn, keeps internal provenance, and lost acknowledgements survive restart without replay.');
