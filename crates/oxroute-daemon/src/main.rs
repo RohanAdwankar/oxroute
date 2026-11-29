@@ -909,12 +909,18 @@ struct ReviewEditBody { path: String, text: String, head_commit: String }
 async fn edit_review(State(hub): Hubs, Path((agent, id)): Path<(String, String)>, Json(body): Json<ReviewEditBody>) -> Result<Json<serde_json::Value>, Failed> {
     let mut review = review_record(&hub, &agent, &id, false)?.0;
     if body.head_commit != review.snapshot.head_commit { return Err(anyhow::anyhow!("Review revision changed").into()); }
+    let (previous_id, previous) = (review.id.clone(), review.snapshot.clone());
     review.snapshot = git::edit(&review.snapshot, std::path::Path::new(&hub.config.workspace), &body.path, &body.text).await?;
     review.id = oxroute_core::model::new_id("review");
     review.approved_at = None;
     review.stale_notified = false;
     let entry = hub.store.add_review(&agent, &review.id, &review.title, &serde_json::to_string(&review)?)?;
     hub.emit(oxroute_core::model::Event::Timeline { entry: Box::new(entry) });
+    // The agent's own branch never sees an isolated edit, so tell it exactly what changed and where it lives.
+    let diff = git::path_diff(std::path::Path::new(&previous.repository), &previous.head_commit, &review.snapshot.head_commit, &body.path).await?;
+    let message = format!("The reviewer edited {path} in review {previous_id} ({title}) and saved it as new review {id}. The edit is commit {head} on branch {branch} in {repository}, on top of the reviewed head {previous_head}. Adopt it into your branch and present an updated review.\n\n```diff\n{diff}\n```\n\nThis edit is not an approval; publication, merge and deployment remain unauthorized until the user approves the updated review.",
+        path = body.path, title = review.title, id = review.id, head = review.snapshot.head_commit, branch = review.snapshot.branch, repository = review.snapshot.repository, previous_head = previous.head_commit, diff = diff.chars().take(20_000).collect::<String>());
+    hub.say_to_annotated(&agent, &message, vec![], true, "", &format!("review-edit:{}", review.id)).await?;
     Ok(Json(observed_review(&hub,review, false).await?))
 }
 
@@ -2093,6 +2099,67 @@ mod tests {
             Ok("fixture-turn".into())
         }
         async fn interrupt(&self, _: &str, _: &str) -> Result<()> { Ok(()) }
+    }
+
+    #[tokio::test]
+    async fn saving_a_review_edit_tells_the_owning_agent_without_approving_anything() {
+        let root = std::env::temp_dir().join(oxroute_core::model::new_id("review-edit-api"));
+        tokio::fs::create_dir_all(&root).await.unwrap();
+        let git = |args: Vec<&str>| assert!(std::process::Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success());
+        git(vec!["init", "-b", "main"]);
+        git(vec!["config", "user.name", "Fixture"]);
+        git(vec!["config", "user.email", "fixture@example.invalid"]);
+        git(vec!["remote", "add", "origin", "https://example.invalid/proposed.git"]);
+        tokio::fs::write(root.join("notes.txt"), "base\n").await.unwrap();
+        git(vec!["add", "."]);
+        git(vec!["commit", "-m", "Initial"]);
+        git(vec!["checkout", "-b", "proposal"]);
+        tokio::fs::write(root.join("notes.txt"), "proposed\n").await.unwrap();
+        git(vec!["commit", "-am", "Propose"]);
+        let config_path = root.join("config.toml");
+        tokio::fs::write(&config_path, "owner = 'fixture'\n").await.unwrap();
+        let mut config = Config::load_from(&config_path).unwrap();
+        config.workspace = root.to_string_lossy().into();
+        config.min_free_bytes = 0;
+        config.database = root.join("state.sqlite");
+        let store = Store::open(&config.database).unwrap();
+        let agent_id = "edit-fixture";
+        store.save_agent(&oxroute_core::Agent {
+            id: agent_id.into(), name: "Edit fixture".into(), backend: Backend::Codex, model: config.default_model.clone(),
+            session_id: String::new(), cwd: config.workspace.clone(), status: oxroute_core::model::AgentStatus::Complete,
+            activity: String::new(), permalink: String::new(), last_activity: 0.0, updated_at: 0.0,
+            stall_reason: None, stall_alerted: false, pinned: false,
+        }).unwrap();
+        let mut hub = Hub::new(config, store);
+        hub.with_harness(Arc::new(ReviewHarness::default()));
+        let router = Router::new().merge(agent_api().0)
+            .route("/api/agents/{id}/reviews/{review}/edit", get(review_edit_text).post(edit_review)).with_state(hub.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+        let url = format!("http://{address}/api/agents/{agent_id}/reviews");
+        let review: serde_json::Value = client.post(&url).json(&json!({ "repository": root, "base": "main", "remote": "origin", "title": "Edit me", "description": "d" }))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let edit = |text: &str| client.post(format!("{url}/{}/edit", review["id"].as_str().unwrap()))
+            .json(&json!({ "path": "notes.txt", "text": text, "headCommit": review["snapshot"]["headCommit"] })).send();
+        let humans = || hub.store.timeline(agent_id, 50).unwrap().into_iter().filter(|entry| entry.kind == oxroute_core::model::EntryKind::You).collect::<Vec<_>>();
+        assert!(humans().is_empty());
+        let saved: serde_json::Value = edit("edited\n").await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let told = humans();
+        assert_eq!(told.len(), 1, "A saved edit reaches the owning agent");
+        for expected in ["notes.txt", review["id"].as_str().unwrap(), saved["id"].as_str().unwrap(), saved["snapshot"]["headCommit"].as_str().unwrap(), "-proposed", "+edited", "not an approval"] {
+            assert!(told[0].text.contains(expected), "{expected}");
+        }
+        assert_eq!(saved["status"], "pending");
+        assert!(saved["approvedAt"].is_null());
+        assert!(edit("again\n").await.unwrap().status().is_success());
+        assert_eq!(humans().len(), 2, "Each saved revision is announced once");
+        assert!(!edit("proposed\n").await.unwrap().status().is_success(), "An edit with no change is not saved");
+        assert_eq!(humans().len(), 2, "Rejected edits tell the agent nothing");
+        assert_eq!(humans().iter().map(|entry| entry.request_id.clone()).collect::<std::collections::HashSet<_>>().len(), 2);
+        server.abort();
+        tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
     #[tokio::test]

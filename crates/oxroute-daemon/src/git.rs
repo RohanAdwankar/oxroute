@@ -199,6 +199,11 @@ pub async fn edit(snapshot: &Snapshot, workspace: &Path, path: &str, text: &str)
     result
 }
 
+/// What one file changed between two commits of a repository.
+pub async fn path_diff(root: &Path, from: &str, to: &str, path: &str) -> Result<String> {
+    git(root, &["diff", from, to, "--", path]).await
+}
+
 #[derive(Serialize)]
 pub struct FileContext { pub lines: Vec<String>, pub more: bool }
 
