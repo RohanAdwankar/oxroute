@@ -1136,7 +1136,7 @@ export function AgentPanel({
             }))}
             up
           />
-          {voice.supported && <SplitAction label={voice.listening ? "Stop listening" : "Dictate"} icon="mic" onClick={() => { if (talking) talk(false); else voice.setListening(!voice.listening); }} pressed={voice.listening} menu={[{ label: talking ? "End voice mode" : "Voice mode: talk and hear replies", icon: "mic", onClick: () => talk(!talking) }]} up from="left" />}
+          {voice.supported && <SplitAction label={voice.listening ? "Stop listening" : "Dictate"} icon="mic" onClick={() => { if (talking) talk(false); else voice.setListening(!voice.listening); }} pressed={voice.listening} menu={[{ label: talking ? "End voice mode" : "Voice mode", icon: "mic", onClick: () => talk(!talking) }]} up from="left" />}
           <textarea
             ref={composer}
             value={draft}
