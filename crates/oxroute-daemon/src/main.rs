@@ -231,7 +231,6 @@ async fn serve() -> Result<()> {
         .route("/api/agents/{id}/file-reviews/{review}/pages/{page}", get(documents::page))
         .route("/api/agents/{id}/file-reviews/{review}/original", get(documents::original))
         .route("/api/agents/{id}/file-reviews/{review}/decision", post(documents::decide))
-        .route("/api/agents", post(create_agent))
         .route("/api/agents/{id}/merge-watches", get(merge_watch::list).post(merge_watch::register))
         .route("/api/client-failures", get(client_failures).post(client_failure))
         .route("/api/events", get(events))
@@ -339,7 +338,7 @@ async fn serve() -> Result<()> {
 fn agent_api() -> (Router<Arc<Hub>>, serde_json::Value) {
     use utoipa_axum::{router::OpenApiRouter, routes};
     let (router, schema) = OpenApiRouter::new()
-        .routes(routes!(state)).routes(routes!(agent))
+        .routes(routes!(state)).routes(routes!(agent)).routes(routes!(create_agent))
         .routes(routes!(tasks, create_task)).routes(routes!(update_task, delete_task))
         .routes(routes!(task_notes)).routes(routes!(add_task_note))
         .routes(routes!(tags, change_tags)).routes(routes!(workstream, set_workstream)).routes(routes!(boards, create_board))
@@ -466,13 +465,20 @@ async fn tool_outputs(State(hub): Hubs, Path(id): Path<String>, Query(query): Qu
     Ok(Json(hub.store.tool_outputs(&id, query.first, query.last)?))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 struct CreateAgentBody {
     id: Option<String>,
+    /// First message; the new agent starts working on it.
+    message: Option<String>,
 }
 
+#[utoipa::path(post, path = "/api/agents", operation_id = "agents.create", request_body = CreateAgentBody, responses((status = 200, body = serde_json::Value)))]
 async fn create_agent(State(hub): Hubs, Json(body): Json<CreateAgentBody>) -> Result<Json<oxroute_core::Agent>, Failed> {
-    Ok(Json(hub.create_agent(body.id.as_deref())?))
+    let agent = hub.create_agent(body.id.as_deref())?;
+    if let Some(message) = body.message.filter(|message| !message.trim().is_empty()) {
+        hub.say_to_annotated(&agent.id, &message, vec![], false, "", "").await?;
+    }
+    Ok(Json(agent))
 }
 
 #[derive(Deserialize)]
@@ -1945,9 +1951,11 @@ mod tests {
         let operations: Vec<_> = schema["paths"].as_object().unwrap().values()
             .flat_map(|methods| methods.as_object().unwrap().values())
             .filter_map(|operation| operation["operationId"].as_str()).collect();
-        for operation in ["tasks.list", "tasks.create", "tasks.update", "notes.list", "notes.add", "reviews.create", "reviews.show", "boards.show", "tags.change"] {
+        for operation in ["tasks.list", "tasks.create", "tasks.update", "notes.list", "notes.add", "reviews.create", "reviews.show", "boards.show", "tags.change", "agents.create"] {
             assert!(operations.contains(&operation));
         }
+        let fields = &schema["components"]["schemas"]["CreateAgentBody"]["properties"];
+        assert!(fields.get("message").is_some(), "A new agent can start with its first message");
         assert_eq!(operations.len(), operations.iter().collect::<std::collections::HashSet<_>>().len());
         assert!(schema["paths"].get("/api/tasks/{id}/approve-all").is_none());
         assert!(schema["paths"].get("/api/agents/{id}/reviews/{review}/approve").is_none(), "Human approval stays outside the agent command interface; its HTTP workflow is preserved");
