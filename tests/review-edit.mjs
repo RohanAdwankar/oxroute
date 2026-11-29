@@ -46,12 +46,13 @@ try {
  await page.goto(`${process.env.TEST_URL}/?agent=${agent.id}&review=${review.id}`);
  await page.getByRole('button',{name:`Edit ${path}`,exact:true}).click();
  const editor=page.getByRole('textbox',{name:`File contents ${path}`,exact:true});
- await editor.waitFor();const revised='reviewer revision λ\nsecond line\n';await editor.fill(revised);
+ await editor.waitFor();const unsaved=page.getByRole('status').filter({hasText:'Unsaved changes'});assert.equal(await unsaved.count(),0);const revised='reviewer revision λ\nsecond line\n';await editor.fill(revised);await unsaved.waitFor();
  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
  await page.getByRole('button',{name:'Save revision',exact:true}).click();await page.getByRole('alert').filter({hasText:'Temporary save failure'}).waitFor();assert.equal(await editor.inputValue(),revised);
  const saved=page.waitForResponse(r=>r.url().endsWith(endpoint+'/edit')&&r.request().method()==='POST'&&r.ok());await page.getByRole('button',{name:'Save revision',exact:true}).click();const next=await (await saved).json();
  await page.getByRole('dialog',{name:`Edit ${path}`,exact:true}).waitFor({state:'detached'});
  await page.locator('[data-diff-line]').filter({hasText:'+reviewer revision λ'}).waitFor();
+ const told=(await (await fetch(`${api}/api/agents/${agent.id}`)).json()).timeline.filter(entry=>entry.kind==='you'&&entry.text.includes(next.id));assert.equal(told.length,1,'The owning agent is told about the saved edit');assert.ok(told[0].text.includes('+reviewer revision λ')&&told[0].text.includes('not an approval'));
  assert.notEqual(next.id,review.id);assert.equal(next.status,'pending');assert.equal(next.approvedAt,null);assert.equal(next.snapshot.baseCommit,review.snapshot.baseCommit);assert.equal(next.snapshot.remoteUrl,review.snapshot.remoteUrl);
  assert.equal(await readFile(join(next.snapshot.repository,path),'utf8'),revised);
  assert.equal(execFileSync('git',['-C',next.snapshot.repository,'show','HEAD:untouched.txt'],{encoding:'utf8'}),'keep\n');
