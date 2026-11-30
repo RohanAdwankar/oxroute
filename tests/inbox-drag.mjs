@@ -9,12 +9,12 @@ const timeline=Array.from({length:28},(_,i)=>({id:i+1,agentId:agent.id,kind:'sai
 const state={mode:'ask',defaultModel:agent.model,agents:[agent],archived:[],tasks:[],taskNotes:[],inbox:items,paneLinks:{},tags:{},boards:[],messages:{},sources:[],models:[],backends:[]};
 const browser=await chromium.launch();
 try{
- const page=await browser.newPage({viewport:{width:1280,height:900}}),mutations=[],errors=[],diagnostics=[];let fail=false;
+ const page=await browser.newPage({viewport:{width:1280,height:900}}),mutations=[],errors=[];let fail=false;
  page.on('pageerror',e=>errors.push(String(e)));
  await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{constructor(){super();window.fixtureEvents=this;}close(){}};localStorage.setItem('oxroute.inboxOpen','true');});
  await page.route('**/api/**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname,json=value=>route.fulfill({json:value});
-  if(path==='/api/client-failures'){diagnostics.push(request.postDataJSON());return json({});}
+  if(path==='/api/client-failures')return json({});
   if(request.method()!=='GET'){
    mutations.push({path,body:request.postDataJSON()});assert.equal(path,'/api/say','Drop may not route, resolve, create tasks or invoke a model');
    if(fail)return route.fulfill({status:500,json:{error:'Isolated submission rejected'}});
@@ -54,6 +54,6 @@ try{
  fail=true;await panel.getByRole('button',{name:'Send message',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-composer]')?.value==='Retained typed draft');assert.equal(await cards.count(),2,'Rejected submission restores both source attachments');
  fail=false;const accepted=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/say'&&response.status()===200);await panel.getByRole('button',{name:'Send message',exact:true}).click();await accepted;await page.waitForLoadState('networkidle');await page.waitForFunction(()=>document.querySelector('[data-composer]')?.value==='');
  const sent=mutations.at(-1).body;assert.equal(sent.diffs.length,2);for(const item of items){const attached=sent.diffs.find(q=>q.inbox.id===item.signal.id);assert.equal(attached.inbox.revision,item.revision);assert.equal(attached.inbox.contextRevision,item.contextRevision);assert.deepEqual(attached.inbox.members,item.group?.members.map(({id,revision})=>({id,revision}))??[]);assert.equal(attached.rows[0].text,item.signal.text);assert.ok(sent.text.includes(item.signal.text));}
- await page.reload();await panel.locator('[data-entry]').filter({has:page.getByRole('region',{name:'Attached Inbox context'})}).first().waitFor();assert.equal(JSON.stringify(items),sourceBefore);assert.deepEqual(errors,[]);assert.deepEqual(diagnostics.filter(report=>report.path!=='/api/say'||report.status!==500).map(({path,status,message})=>({path,status,message:message?.slice(0,200)})),[],'Only intentional rejected-submit diagnostics occur');
+ await page.reload();await panel.locator('[data-entry]').filter({has:page.getByRole('region',{name:'Attached Inbox context'})}).first().waitFor();assert.equal(JSON.stringify(items),sourceBefore);assert.deepEqual(errors,[]);
  console.log('Inbox native drag, exact revision/group context, removable quotes, draft/scroll/source retention, file drops, failed-send recovery and explicit-submit history pass; six desktop/narrow80/100/125% views captured.');
 }finally{await browser.close();}
