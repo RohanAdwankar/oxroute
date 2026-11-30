@@ -23,6 +23,7 @@ test -x "$release/bin/oxrouted"
 test -x "$release/bin/oxroute-agent"
 test -x "$release/bin/oxroute"
 test -f "$release/math/render.mjs"
+test "$(cat "$release/math/REVISION")" = "$commit"
 (cd "$release/math" && node --input-type=module -e "await import('@resvg/resvg-js'); await import('./math.mjs')")
 test "$(cat "$release/web/.next/BUILD_ID")" = "$version"
 test "$(sha256sum "$release/bin/oxrouted" | cut -d ' ' -f1)" = "$(jq -er '.binarySha256' "$request")"
@@ -190,6 +191,8 @@ uv run --no-project python "$repository/tests/inbox-source-audit.py" "$database"
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/trusted-intake.mjs)
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/inbox-actions.mjs)
 TEST_URL=http://127.0.0.1:3939 node "$repository/tests/inbox-drag.mjs"
+(cd "$repository" && TEST_MATH_RENDERER="$math/render.mjs" node tests/math-rendering.mjs)
+TEST_URL=http://127.0.0.1:3939 node "$repository/tests/math-rendering-web.mjs"
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/card-automation.mjs)
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 node tests/file-workflows.mjs)
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/workstream-cards.mjs)

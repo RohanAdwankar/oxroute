@@ -21,6 +21,7 @@ class DeploymentRecovery(unittest.TestCase):
                 for path in (state, commands, release / "bin", release / "web/.next", release / "math"):
                     path.mkdir(parents=True)
                 (release / "math/render.mjs").write_text("new renderer")
+                (release / "math/REVISION").write_text("fixture")
                 math = root / "math"
                 old_math = root / "old-math"
                 old_math.mkdir()
