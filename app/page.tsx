@@ -33,6 +33,7 @@ import { api, follow } from "./lib/api";
 import { useAgentViews } from "./lib/agent-views";
 import { preloadReview, reviewEndpoint } from "./lib/reviews";
 import { inboxRows } from "./lib/inbox";
+import { useInboxActions } from "./lib/inbox-actions";
 import { taskSubtree, taskAncestors, taskRows, focusDecisions } from "./lib/tasks";
 import { acceptsFileDrop } from "./lib/uploads";
 import {
@@ -438,6 +439,7 @@ export default function Home() {
     (error: unknown) => say(error instanceof Error ? error.message : String(error)),
     [say],
   );
+  const inboxActions=useInboxActions(snapshot.inbox,reload,complain,ready);
   const setting = useCallback((work: () => Promise<unknown>) => {
     void work().then(reload).catch(complain);
   }, [reload, complain]);
@@ -977,7 +979,7 @@ export default function Home() {
 
   // Both columns as they are drawn, so the keyboard counts the rows on
   // screen rather than the data behind them.
-  const rows = inboxRows(snapshot.inbox, inboxDone);
+  const rows = inboxRows(inboxActions.items, inboxDone);
 
   const taskItems = useMemo(() => {
     const pending = Object.values(creatingTasks);
@@ -1502,17 +1504,17 @@ export default function Home() {
             <div className="shrink-0 overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
-                items={snapshot.inbox}
+                items={inboxActions.items}
                 rows={rows}
                 onShowDone={() => setInboxDone((shown) => !shown)}
                 agents={snapshot.agents}
                 selected={routing}
                 onSelect={pick}
-                onAction={async(item,action,draft)=>{const review=await api.inboxAction(item,action,draft);reload();return review;}}
+                onAction={inboxActions.act}
                 busy={busy}
                 cursor={inboxAt}
                 active={focus === "inbox"}
-                waitingCount={snapshot.inboxWaiting}
+                waitingCount={snapshot.inboxWaiting==null?undefined:Math.max(0,snapshot.inboxWaiting-inboxActions.waitingDelta)}
                 onClear={() => void run(() => api.clearInbox(snapshot.inboxClearThrough ?? 0), clearRouting)}
                 onCollapse={() => setInboxVisible(false)}
               />

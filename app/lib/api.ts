@@ -10,6 +10,7 @@ import type {
   FocusData,
   Entry,
   InboxItem,
+  InboxActionItem,
   Arranged,
   Backend,
   Board,
@@ -116,7 +117,7 @@ export const api = {
     call<Record<string, string>>(`/api/agents/${encodeURIComponent(id)}/outputs?${new URLSearchParams({ first: String(first), last: String(last) })}`, { signal, priority: "high" }),
 
   inboxItem: (id: string) => call<InboxItem>(`/api/intake/${encodeURIComponent(id)}`),
-  inboxAction: (item:InboxItem,action:string,draft?:string,requestId=crypto.randomUUID(),targets?:string[]) => post<NonNullable<InboxItem["review"]>>(`/api/intake/${encodeURIComponent(item.signal.id)}/action`, {requestId,revision:item.revision??0,contextRevision:item.contextRevision??0,action,targets,members:item.group?.members.map(({id,revision})=>({id,revision})),target:targets?.[0]??item.destination?.agentId??item.suggested,recommendationId:item.recommendation?.recommendationId,draft}),
+  inboxAction: (item:InboxActionItem,action:string,draft?:string,requestId=crypto.randomUUID(),targets?:string[]) => post<NonNullable<InboxItem["review"]>>(`/api/intake/${encodeURIComponent(item.signal.id)}/action`, {requestId,revision:item.revision??0,contextRevision:item.contextRevision??0,action,targets,members:item.group?.members.map(({id,revision})=>({id,revision})),target:targets?.[0]??item.destination?.agentId??item.suggested,recommendationId:item.recommendation?.recommendationId,draft}),
   inboxHistory:(id:string,before?:{at:number;id:string},signal?:AbortSignal)=>call<{messages:{id:string;at:number;author:string;text:string;sourceUrl?:string}[];hasEarlier:boolean}>('/api/intake/'+encodeURIComponent(id)+'/thread'+(before?'?'+new URLSearchParams({before:before.id}):''),{signal}),
   routingRecommendation: (signal: string) => post<InboxItem["recommendation"] | null>(`/api/routing-recommendations/${encodeURIComponent(signal)}`, {}),
   routeExisting: (signal: string, agentIds: string[]) =>
