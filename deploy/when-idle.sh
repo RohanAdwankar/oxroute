@@ -22,6 +22,8 @@ test -z "$(git -C "$repository" status --porcelain --untracked-files=no)"
 test -x "$release/bin/oxrouted"
 test -x "$release/bin/oxroute-agent"
 test -x "$release/bin/oxroute"
+test -f "$release/math/render.mjs"
+(cd "$release/math" && node --input-type=module -e "await import('@resvg/resvg-js'); await import('./math.mjs')")
 test "$(cat "$release/web/.next/BUILD_ID")" = "$version"
 test "$(sha256sum "$release/bin/oxrouted" | cut -d ' ' -f1)" = "$(jq -er '.binarySha256' "$request")"
 test "$(sha256sum "$release/bin/oxroute-agent" | cut -d ' ' -f1)" = "$(jq -er '.agentBinarySha256' "$request")"
@@ -35,6 +37,7 @@ binary=$HOME/.local/bin/oxrouted
 agent_binary=$HOME/.local/bin/oxroute-agent
 tui_binary=$HOME/.local/bin/oxroute
 web=$HOME/.local/share/oxroute/web
+math=$HOME/.local/share/oxroute/math
 database=$HOME/.local/state/oxroute/oxroute.sqlite3
 backup_root=$(uv run --no-project python -c '
 import shutil,sys
@@ -47,13 +50,14 @@ print(root)
 ' /tmp "$state")
 backup=$(mktemp -d "$backup_root/oxroute-deploy.XXXXXX")
 export TMPDIR=$backup
-cleanup() { rm -rf -- "$backup"; rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next"; }
+cleanup() { rm -rf -- "$backup"; rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next" "$math.next"; }
 trap cleanup EXIT
 uv run --no-project python "$repository/deploy/database-backup.py" backup "$database" "$backup/database.sqlite3.gz"
 cp -a "$binary" "$backup/oxrouted"
 if test -e "$agent_binary"; then cp -a "$agent_binary" "$backup/oxroute-agent"; fi
 if test -e "$tui_binary"; then cp -a "$tui_binary" "$backup/oxroute"; fi
 cp -a "$web" "$backup/web"
+if test -e "$math"; then cp -a "$math" "$backup/math"; fi
 task_status() {
   jq -c --arg status "$1" --arg note "$2" --arg group "${3:-tasks}" '. as $r | .[$group][]? | {id, text, agentId:$r.agentId, status:$status, note:$note}' "$request" |
   while IFS= read -r task; do
@@ -67,7 +71,13 @@ rollback() {
   systemctl --user stop oxroute-web.service oxroute.service
   mv "$request" "$state/failed-deployment.json"
   request=$state/failed-deployment.json
-  rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next"
+  rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next" "$math.next"
+  if test -e "$backup/math"; then
+    cp -a "$backup/math" "$math.next"
+    mv -Tf "$math.next" "$math"
+  else
+    rm -f "$math"
+  fi
   cp -a "$backup/web" "$web.next"
   mv -Tf "$web.next" "$web"
   cp -a "$backup/oxrouted" "$binary.next"
@@ -101,6 +111,7 @@ ln -s "$release/bin/oxrouted" "$binary.next"
 ln -s "$release/bin/oxroute-agent" "$agent_binary.next"
 ln -s "$release/bin/oxroute" "$tui_binary.next"
 ln -s "$release/web" "$web.next"
+ln -s "$release/math" "$math.next"
 if ! idle; then exit 0; fi
 trap rollback ERR
 systemctl --user stop oxroute-web.service oxroute.service
@@ -108,6 +119,7 @@ mv -Tf "$binary.next" "$binary"
 mv -Tf "$agent_binary.next" "$agent_binary"
 mv -Tf "$tui_binary.next" "$tui_binary"
 mv -Tf "$web.next" "$web"
+mv -Tf "$math.next" "$math"
 systemctl --user start oxroute.service oxroute-web.service
 curl --retry 300 --retry-max-time 300 --max-time 5 --retry-delay 1 --retry-connrefused -fsS "$api/api/health" >/dev/null
 test "$(curl --retry 300 --retry-max-time 300 --max-time 5 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3939/api/version | jq -er .version)" = "$version"

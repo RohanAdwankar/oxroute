@@ -1,10 +1,13 @@
 import { createContext, memo, useContext, useMemo } from "react";
-import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type Options } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 
 import { FileReviews, ReviewFileButton, ReviewImage, savedReview } from "./FileReview";
 import { Copyable } from "./Copyable";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeMathjax from "../../rendering/rehype-math.mjs";
+import {mathParts,normalizeMath,texOptions} from "../../rendering/math.mjs";
 import { Icon } from "./Icon";
 import { encodePrFormLink } from "../lib/pr-links";
 import { FocusReview } from "./FocusReview";
@@ -157,6 +160,8 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
 const ParsedMarkdown = memo(function ParsedMarkdown({ text, root, titles, agents, threads }: {
   text: string; root: string; titles: string; agents: string | null; threads?: QuoteThread[];
 }) {
+  const hasMath = (text.includes("$") || text.includes("\\(") || text.includes("\\[") || text.includes("\\begin{")) && mathParts(text).some(part => part.math !== undefined);
+  const mathPlugins: NonNullable<Options["rehypePlugins"]> = hasMath ? [[rehypeMathjax, {tex:texOptions,svg:{fontCache:"none"}}]] : [];
   return (
     <div className="message-markdown min-w-0">
       <ReactMarkdown
@@ -175,13 +180,13 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ text, root, titles, agents
         // Tables, task lists and strikethrough are GFM rather than CommonMark,
         // so without this an agent's table arrives as a wall of pipes.
         // A shell's home-directory tildes are literal; deletion needs ~~.
-        remarkPlugins={[[remarkGfm, { singleTilde: false }], referenceLinks(new Map(JSON.parse(titles)))]}
+        remarkPlugins={[...(hasMath ? [remarkMath] : []), [remarkGfm, { singleTilde: false }], referenceLinks(new Map(JSON.parse(titles)))]}
         // A fence that names no language still gets read: most of what an
         // agent pastes is a command or a diff, and guessing beats grey.
-        rehypePlugins={[[rehypeHighlight, { detect: true, ignoreMissing: true }], ...(threads ? [quoteLinks(threads)] : []), ...(agents ? [conversationCards(new Set(JSON.parse(agents)))] : [])]}
+        rehypePlugins={[...mathPlugins, [rehypeHighlight, { detect: true, ignoreMissing: true }], ...(threads ? [quoteLinks(threads)] : []), ...(agents ? [conversationCards(new Set(JSON.parse(agents)))] : [])]}
         components={markdownComponents}
       >
-        {text}
+        {hasMath ? normalizeMath(text) : text}
       </ReactMarkdown>
     </div>
   );

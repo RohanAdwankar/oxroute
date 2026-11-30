@@ -42,6 +42,13 @@ install -m 0755 "$target_dir/release/oxroute-agent" "$bin_dir/oxroute-agent"
 mkdir -p "$config_dir" "$unit_dir" "$share_dir"
 install -d -m 0700 "$share_dir/tmp" "$HOME/.local/state/oxroute"
 
+say "building equation rendering"
+( cd "$source_dir/rendering" && npm ci --omit=dev --ignore-scripts )
+math_bundle=$(mktemp -d "$share_dir/math.XXXXXX")
+cp -R "$source_dir/rendering/." "$math_bundle/"
+ln -s "$math_bundle" "$share_dir/math.next"
+mv -Tf "$share_dir/math.next" "$share_dir/math"
+
 if [ ! -f "$config_dir/env" ]; then
   say "writing a starter $config_dir/env"
   install -m 0600 "$source_dir/deploy/oxroute.env.example" "$config_dir/env"

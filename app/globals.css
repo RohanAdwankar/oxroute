@@ -347,3 +347,7 @@ html[data-next-action-layout="stacked"] .next-choices button span + span { margi
 [data-app-header] { line-height: 1; }
 
 [data-message-time] { width: calc(34px * var(--text-scale, 1)); }
+
+/* Display equations scroll independently at narrow widths. */
+mjx-container[display="true"] { display: block; overflow-x: auto; max-width: 100%; padding-block: .25em; }
+mjx-container svg { display: inline; max-width: none; }

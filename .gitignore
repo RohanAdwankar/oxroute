@@ -2,6 +2,9 @@
 
 # dependencies
 /node_modules
+/rendering/node_modules
+.tmp/
+__pycache__/
 /.pnp
 .pnp.*
 .yarn/*
