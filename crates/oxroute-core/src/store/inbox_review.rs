@@ -20,6 +20,11 @@ pub struct InboxReview {
     pub resolution_entries:Vec<i64>,
     pub draft:Option<String>,
     pub resolved_by:Option<i64>,
+    #[serde(default)]
+    pub resolved_action_id:Option<String>,
+}
+impl InboxReview {
+    pub fn human_resolved(&self)->bool {self.resolved_by.is_some()||self.resolved_action_id.is_some()}
 }
 
 impl Store {
@@ -27,13 +32,13 @@ impl Store {
         item.context_revision=c.query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key=?1),0)",[format!("inbox-context-revision:{}:{}",item.signal.source,item.signal.conversation)],|r|r.get(0))?;
         let saved:Option<String>=c.query_row("SELECT value FROM kv WHERE key=?1",[format!("inbox-review:{}",item.signal.id)],|r|r.get(0)).optional()?;
         let mut review=saved.map(|s|serde_json::from_str::<InboxReview>(&s)).transpose()?.unwrap_or_default();
-        if review.revision!=item.revision||!(review.resolved_by.is_some()||matches!(review.state.as_str(),"answered"|"no_response_needed")||(review.state=="response_needed"&&review.context_revision==item.context_revision)) {
+        if review.revision!=item.revision||!(review.human_resolved()||matches!(review.state.as_str(),"answered"|"no_response_needed")||(review.state=="response_needed"&&review.context_revision==item.context_revision)) {
             let advice:Option<String>=c.query_row("SELECT value FROM kv WHERE key=?1",[format!("routing-advice:{}",item.signal.id)],|r|r.get(0)).optional()?;
             let advice=advice.map(|s|serde_json::from_str::<crate::recommendations::RoutingAdvice>(&s)).transpose()?;
             review.state=if item.state==InboxState::Done {"routed".into()}else if let Some(advice)=&advice {advice.choice.attention.clone()}else if crate::inbox::imported(&item.signal.source) {"unreviewed".into()}else{"response_needed".into()};
-            review.reason=advice.map(|a|a.choice.reason).unwrap_or_default();review.resolved_by=None;
+            review.reason=advice.map(|a|a.choice.reason).unwrap_or_default();review.resolved_by=None;review.resolved_action_id=None;
         }
-        if review.resolved_by.is_none() {
+        if !review.human_resolved() {
             let triage=c.query_row("SELECT state,reason,resolution_entries FROM inbox_focus_attention WHERE id=?1",[&item.signal.id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?;
             if let Some((state,reason,entries))=triage {review.state=state;review.reason=reason;review.resolution_entries=entries.map(|s|serde_json::from_str(&s)).transpose()?.unwrap_or_default();}
         }
@@ -149,14 +154,17 @@ impl Store {
                 for member in fresh {tx.execute("UPDATE signals SET state='done',outcome='routed internally',agent_ids=?2 WHERE id=?1",params![member.signal.id,serde_json::to_string(&targets)?])?;}
             }
             let detail=serde_json::json!({"signal":id,"action":action});
-            tx.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,'you',?3,?4,?5)",params![actor,crate::model::now(),match action.action.as_str(){"resolve"=>"Mark Inbox item resolved","reopen"=>"Review Inbox item again","draft"=>"Generate local Inbox draft","save_draft"=>"Edit local Inbox draft",_=>"Route Inbox item internally"},detail.to_string(),action.request_id])?;
-            let entry=tx.last_insert_rowid();
+            let audit=serde_json::json!({"actor":actor,"at":crate::model::now(),"signal":id,"action":action});
+            tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2)",params![format!("inbox-action-audit:{}",action.request_id),audit.to_string()])?;
+            if !matches!(action.action.as_str(),"resolve"|"reopen") {
+                tx.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,'you',?3,?4,?5)",params![actor,crate::model::now(),match action.action.as_str(){"draft"=>"Generate local Inbox draft","save_draft"=>"Edit local Inbox draft",_=>"Route Inbox item internally"},detail.to_string(),action.request_id])?;
+            }
             match action.action.as_str() {
                 "resolve"|"reopen"=>{
                     for mut member in members {
                         Self::decorate_inbox_review(&tx,&mut member)?;
                         let mut changed=member.review.unwrap_or_default();changed.state=if action.action=="resolve" {"resolved"}else{"unreviewed"}.into();
-                        changed.reason=if action.action=="resolve" {"Marked resolved by you"}else{""}.into();changed.resolved_by=(action.action=="resolve").then_some(entry);
+                        changed.reason=if action.action=="resolve" {"Marked resolved by you"}else{""}.into();changed.resolved_by=None;changed.resolved_action_id=(action.action=="resolve").then(||action.request_id.clone());
                         tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![format!("inbox-review:{}",member.signal.id),serde_json::to_string(&changed)?])?;
                         if action.action=="reopen" {tx.execute("DELETE FROM kv WHERE key=?1",[format!("routing-advice:{}",member.signal.id)])?;}
                         if member.signal.id==id {review=changed;}
@@ -190,7 +198,10 @@ mod action_tests {
             let item=store.inbox_item(&signal.id)?.unwrap();
             let action=|kind:&str|InboxAction{targets:vec![],members:vec![],request_id:uuid::Uuid::new_v4().to_string(),revision:item.revision,context_revision:item.context_revision,action:kind.into(),target:None,recommendation_id:None,draft:None};
             let saved=action("save_draft");store.save_inbox_action(&signal.id,&saved,"",Some("Retained local draft"),None)?;
-            let resolved=action("resolve");store.save_inbox_action(&signal.id,&resolved,"",None,None)?;store.save_inbox_action(&signal.id,&resolved,"",None,None)?;
+            let resolved=action("resolve");store.save_inbox_action(&signal.id,&resolved,owner,None,None)?;store.save_inbox_action(&signal.id,&resolved,owner,None,None)?;
+            let audit:serde_json::Value=serde_json::from_str(&store.get(&format!("inbox-action-audit:{}",resolved.request_id))?.unwrap())?;
+            assert_eq!(audit["actor"],owner);assert_eq!(audit["signal"],signal.id);assert_eq!(audit["action"]["revision"],item.revision);assert!(audit["at"].as_f64().unwrap()>0.0);
+            assert_eq!(store.inbox_review(&signal.id)?.resolved_action_id.as_deref(),Some(resolved.request_id.as_str()));
             assert_eq!(store.inbox_review(&signal.id)?.state,"resolved");assert_eq!(store.inbox_review(&signal.id)?.draft.as_deref(),Some("Retained local draft"));
             assert_eq!(store.inbox_item(&signal.id)?.unwrap().state,InboxState::Waiting,"Resolve never closes routing/source/task state");
             assert!(store.inbox_action_receipt(&signal.id,&resolved)?);
@@ -204,7 +215,7 @@ mod action_tests {
             assert_eq!(store.inbox_review(&signal.id)?.state,"unreviewed");
             signal.text="Revised incoming source request".into();store.import_inbox(&signal,"")?;
             assert!(store.save_inbox_action(&signal.id,&action("resolve"),"",None,None).is_err(),"A stale click cannot resolve a revised message");
-            store.read(|c|{assert_eq!(c.query_row("SELECT count(*) FROM agents",[],|r|r.get::<_,usize>(0))?,0,"Local actions never create a conversation");assert_eq!(c.query_row("SELECT status FROM tasks WHERE id='retained'",[],|r|r.get::<_,String>(0))?,"waiting_for_human");assert_eq!(c.query_row("SELECT count(*) FROM entries WHERE item_id=?1",[resolved.request_id],|r|r.get::<_,usize>(0))?,1,"A retried click has one human evidence record");Ok(())})?;
+            store.read(|c|{assert_eq!(c.query_row("SELECT count(*) FROM agents",[],|r|r.get::<_,usize>(0))?,0,"Local actions never create a conversation");assert_eq!(c.query_row("SELECT status FROM tasks WHERE id='retained'",[],|r|r.get::<_,String>(0))?,"waiting_for_human");assert_eq!(c.query_row("SELECT count(*) FROM entries WHERE item_id=?1",[&resolved.request_id],|r|r.get::<_,usize>(0))?,0,"A local disposition never inserts a chat entry");assert_eq!(c.query_row("SELECT count(*) FROM kv WHERE key=?1",[format!("inbox-action-audit:{}",resolved.request_id)],|r|r.get::<_,usize>(0))?,1,"A retried click retains one native audit receipt");Ok(())})?;
             drop(store);std::fs::remove_dir_all(root)?;
         }Ok(())
     }
@@ -267,7 +278,7 @@ impl Store {
         let tx=c.unchecked_transaction()?;
         if tx.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE key='structured-response-context')",[],|r|r.get::<_,bool>(0))? {return Ok(());}
         // Reassess incomplete automatic conclusions made without source reply relationships.
-        let ids=tx.prepare("SELECT s.id FROM signals s JOIN inbox_attention a ON a.id=s.id LEFT JOIN kv r ON r.key='inbox-review:'||s.id WHERE s.source='slack-inbox' AND s.state='waiting' AND a.state IN ('unreviewed','response_needed') AND json_extract(r.value,'$.resolvedBy') IS NULL")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let ids=tx.prepare("SELECT s.id FROM signals s JOIN inbox_attention a ON a.id=s.id LEFT JOIN kv r ON r.key='inbox-review:'||s.id WHERE s.source='slack-inbox' AND s.state='waiting' AND a.state IN ('unreviewed','response_needed') AND json_extract(r.value,'$.resolvedBy') IS NULL AND json_extract(r.value,'$.resolvedActionId') IS NULL")?.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
         for id in ids {
             tx.execute("DELETE FROM kv WHERE key=?1",[format!("routing-advice:{id}")])?;
             tx.execute("UPDATE kv SET value=json_set(value,'$.state','unreviewed','$.contextRevision',-1,'$.reason','','$.evidenceMessageIds',json('[]')) WHERE key=?1",[format!("inbox-review:{id}")])?;

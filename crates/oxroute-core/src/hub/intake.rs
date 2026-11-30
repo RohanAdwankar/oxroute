@@ -52,8 +52,12 @@ impl Hub {
         if self.store.inbox_action_receipt(id,action)? {return Ok(());}
         let item=self.store.inbox_item(id)?.context("Source item no longer exists")?;
         anyhow::ensure!(item.revision==action.revision,"Source message changed; refresh before acting");
-        let evidence=self.store.inbox_action_evidence(id,action)?;
         let actor=self.focus_agent_id()?.unwrap_or_default();
+        if matches!(action.action.as_str(),"resolve"|"reopen"|"save_draft") {
+            self.store.save_inbox_action(id,action,&actor,action.draft.as_deref(),None)?;
+            self.emit(Event::Sync);return Ok(());
+        }
+        let evidence=self.store.inbox_action_evidence(id,action)?;
         let context=self.store.routing_context(&item.signal,12000)?;
         let text=serde_json::to_string(&context)?;
         let generated=if action.action=="draft" {
@@ -70,7 +74,9 @@ impl Hub {
             let agent_ids=if action.targets.is_empty(){action.target.iter().cloned().collect()}else{action.targets.clone()};
             self.learn_routing_choice(id,&Routing::Existing{agent_ids});
         }
-        self.emit(Event::Sync);self.dispatch_inbox_routes().await?;Ok(())
+        self.emit(Event::Sync);
+        if matches!(action.action.as_str(),"route"|"route_manual") {self.dispatch_inbox_routes().await?;}
+        Ok(())
     }
     pub async fn dispatch_inbox_routes(self:&Arc<Self>)->Result<()> {
         for raw in self.store.values_with_prefix("inbox-route:")? {

@@ -199,7 +199,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
       <div className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
         <button type="button" disabled={disabled||!canRoute} onClick={()=>void act("route")} aria-label={canRoute?`Route to ${name(item.suggested!)}`:"Route to suggested conversation"} title={canRoute?`Route to ${name(item.suggested!)}`:"Choose an existing conversation"} className={actionClass}><Icon name="send" size={13}/></button>
         <button type="button" disabled={disabled} onClick={()=>{setDraftOpen(true);void act("draft");}} aria-label={draft?"Regenerate inline response":"Generate inline response"} title="Draft a response here" className={actionClass}><Icon name="refresh" size={13}/></button>
-        <button type="button" disabled={disabled} onClick={()=>void act(status==="resolved"?"reopen":"resolve")} aria-label={status==="resolved"?"Review again":"Mark resolved"} title={status==="resolved"?"Review again":item.group?`Resolve ${item.group.members.length} messages`:"Mark resolved"} className={actionClass}><Icon name={status==="resolved"?"restore":"tick"} size={13}/></button>
+        <button type="button" disabled={busy} onClick={()=>void act(status==="resolved"?"reopen":"resolve")} aria-label={status==="resolved"?"Review again":"Mark resolved"} title={status==="resolved"?"Review again":item.group?`Resolve ${item.group.members.length} messages`:"Mark resolved"} className={actionClass}><Icon name={status==="resolved"?"restore":"tick"} size={13}/></button>
       </div>
     </div>
     {historyOpen&&<div aria-label="Thread history" className="quiet-scroll mt-2 max-h-52 overflow-y-auto">

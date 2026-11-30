@@ -68,7 +68,7 @@ impl Store {
             if item.revision!=revision||item.context_revision!=context_revision {return Ok(false);}
             Self::validate_response_evidence(&tx,&item.signal,state,evidence)?;
             let mut review=item.review.unwrap_or_default();
-            if review.resolved_by.is_none() {review.state=state.into();review.reason=reason.into();review.evidence_message_ids=evidence.to_vec();review.context_revision=context_revision;
+            if !review.human_resolved() {review.state=state.into();review.reason=reason.into();review.evidence_message_ids=evidence.to_vec();review.context_revision=context_revision;
                 tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![format!("inbox-review:{id}"),serde_json::to_string(&review)?])?;
             }
             tx.commit()?;Ok(true)

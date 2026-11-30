@@ -82,7 +82,7 @@ export interface InboxItem {
   contextRevision?: number;
   destination?:{agentId:string;blocked:boolean};
   group?:{key:string;latestAt:number;historyCount:number;draft:string|null;members:{id:string;revision:number;at:number;preview:string;state:string;attention:string;sourceUrl?:string}[]};
-  review?: {revision:number;contextRevision?:number;draftRevision?:number|null;draftContextRevision?:number|null;state:string;reason:string;draft:string|null;resolvedBy:number|null};
+  review?: {revision:number;contextRevision?:number;draftRevision?:number|null;draftContextRevision?:number|null;state:string;reason:string;draft:string|null;resolvedBy:number|null;resolvedActionId?:string|null};
   display?: {label: string; text: string; preview?: string};
   sourceUrl?: string;
   signal: Signal;
@@ -93,6 +93,12 @@ export interface InboxItem {
   suggested: string | null;
   recommendation?: {attention?:string;recommendationId: number; action: "existing" | "spawn" | "discard"; agentIds: string[]; reason: string};
 }
+
+export type InboxActionItem=Pick<InboxItem,"revision"|"contextRevision"|"destination"|"suggested">&{
+  signal:Pick<Signal,"id">;
+  group?:{members:{id:string;revision:number}[]};
+  recommendation?:{recommendationId:number};
+};
 
 export interface Entry {
   sourceResults?: Record<string,number>;
