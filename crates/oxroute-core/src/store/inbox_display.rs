@@ -45,6 +45,7 @@ impl Store {
             let mut channels=HashMap::new();
             for item in items {
                 Self::decorate_inbox_review(c,item)?;
+                item.context_submission=Self::inbox_context_from(c,&item.signal.id,item.revision)?;
                 item.destination=Self::inbox_destination_from(c,&item.signal)?;
                 let signal=&item.signal;
                 if signal.source!=crate::inbox::SLACK {continue;}

@@ -38,11 +38,17 @@ impl Store {
         self.read(|c|{
             for item in items.iter_mut().filter(|item|crate::inbox::imported(&item.signal.source)) {
                 let mut query=c.prepare("SELECT s.*,v.state AS attention,u.value AS source_url,r.value AS review_json FROM signals s JOIN inbox_arrivals a ON a.signal_id=s.id JOIN inbox_attention v ON v.id=s.id LEFT JOIN kv u ON u.key='inbox-url:'||s.id LEFT JOIN kv r ON r.key='inbox-review:'||s.id WHERE s.source=?1 AND s.conversation=?2 AND s.thread_key=?3 AND a.sequence<=?4 ORDER BY s.at,s.external_id")?;
-                let mut rows=query.query(params![item.signal.source,item.signal.conversation,item.signal.thread_key,through])?;let mut members=vec![];let mut draft=None;
+                let mut rows=query.query(params![item.signal.source,item.signal.conversation,item.signal.thread_key,through])?;let mut members=vec![];let mut draft=None;let mut all_submitted=true;let mut submission:Option<InboxContextSubmission>=None;
                 while let Some(row)=rows.next()? {
                     if let Some(raw)=row.get::<_,Option<String>>("review_json")? {if let Some(text)=serde_json::from_str::<super::InboxReview>(&raw)?.draft {draft=Some(text);}}
                     members.push(InboxMember{id:row.get("id")?,revision:row.get("revision")?,at:row.get("at")?,preview:row.get::<_,String>("text")?.chars().take(200).collect(),state:row.get("state")?,attention:row.get("attention")?,source_url:row.get::<_,Option<String>>("source_url")?.filter(|url|reqwest::Url::parse(url).is_ok_and(|u|matches!(u.scheme(),"http"|"https")))});
                 }
+                for member in &members {
+                    let receipt=Self::inbox_context_from(c,&member.id,member.revision)?;
+                    if member.state=="waiting"&&matches!(member.attention.as_str(),"response_needed"|"unreviewed")&&receipt.is_none() {all_submitted=false;}
+                    if let Some(receipt)=receipt {if submission.as_ref().is_none_or(|old|old.entry_id<receipt.entry_id) {submission=Some(receipt);}}
+                }
+                item.context_submission=if all_submitted {submission}else{None};
                 let state=if members.iter().any(|m|m.attention=="response_needed") {"response_needed"}else if members.iter().any(|m|m.attention=="unreviewed") {"unreviewed"}else if members.iter().any(|m|m.attention=="answered") {"answered"}else if members.iter().any(|m|m.attention=="resolved") {"resolved"}else if members.iter().any(|m|m.attention=="no_response_needed") {"no_response_needed"}else{"routed"};
                 if state!="routed" {if let Some(review)=&mut item.review {review.state=state.into();}}
                 let latest_at=members.last().map(|m|m.at).unwrap_or(item.signal.at);

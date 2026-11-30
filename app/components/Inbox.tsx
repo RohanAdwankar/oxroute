@@ -8,6 +8,7 @@ import type { Agent, InboxItem } from "../lib/types";
 import { Icon } from "./Icon";
 import {api} from "../lib/api";
 import {startInboxDrag} from "../lib/inbox-context";
+import {ConversationLink} from "./ConversationLink";
 
 /**
  * The sidebar, and the whole point of the interface.
@@ -62,7 +63,7 @@ export function Inbox({
         <span className="text-[11.5px] text-faint">
           {waiting ? `${waiting} waiting` : unreviewed ? `${unreviewed} to review` : "all clear"}
         </span>
-        <button type="button" onClick={onClear} disabled={busy || !items.some(item=>item.state==="waiting")} aria-label="Clear all inbox arrivals" title="Clear all" className="ml-3 cursor-pointer text-faint hover:text-ink disabled:cursor-default disabled:opacity-30"><Icon name="discard" size={14} /></button>
+        <button type="button" onClick={onClear} disabled={busy || !items.some(item=>item.state==="waiting"&&!item.contextSubmission)} aria-label="Clear all inbox arrivals" title="Clear all" className="ml-3 cursor-pointer text-faint hover:text-ink disabled:cursor-default disabled:opacity-30"><Icon name="discard" size={14} /></button>
         <button
           type="button"
           onClick={onCollapse}
@@ -182,6 +183,8 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
     finally{setPending(false);}
   };
   const footer=status==="resolved"?"Resolved":status==="answered"?"Answered in source":status==="no_response_needed"?"No response needed":waiting?item.suggested?`${item.destination?.blocked?"Paused · ":item.destination?"↳ ":"→ "}${name(item.suggested)}`:item.recommendation?.action==="spawn"?"→ New agent":item.recommendation?.action==="discard"?"→ Dismiss":"not routed yet":item.outcome||"done";
+  const submitted=waiting&&item.contextSubmission;
+  const submissionStatus=status==="context_submitted"?(item.review?.state==="response_needed"?" · Reply pending":""):` · ${footer}`;
   const canRoute=waiting&&targetAvailable&&!item.destination?.blocked;
   const disabled=busy||pending;
   const actionClass="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-faint hover:text-ink disabled:cursor-default disabled:opacity-30";
@@ -196,7 +199,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
     </button>
     <div className="mt-1 flex min-w-0 items-center gap-1">
       {Boolean(item.group&&item.group.historyCount>1)&&<button type="button" aria-label="Show thread history" aria-expanded={historyOpen} title="Thread history" onClick={()=>setHistoryOpen(open=>!open)} className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-faint"><Icon name="thread" size={12}/>{item.group!.historyCount}</button>}
-      <button type="button" onClick={()=>onSelect(item)} title={item.suggested?`${item.destination?"Confirmed":"Suggested"} destination: ${name(item.suggested)}. Open routing options.`:item.review?.reason||item.recommendation?.reason||"Open routing options"} className={`min-w-0 flex-1 cursor-pointer truncate text-left tnum text-[10px] ${waiting&&!item.destination&&["response_needed","unreviewed"].includes(status)?"text-hold":"text-faint"}`}>{footer}</button>
+      {submitted?<ConversationLink id={submitted.agentId} entry={submitted.entryId} title={`Context in ${name(submitted.agentId)}`} aria-label={`Context in ${name(submitted.agentId)}${submissionStatus}`} className="min-w-0 flex-1 truncate text-left tnum text-[10px] text-faint">Context sent{submissionStatus}</ConversationLink>:<button type="button" onClick={()=>onSelect(item)} title={item.suggested?`${item.destination?"Confirmed":"Suggested"} destination: ${name(item.suggested)}. Open routing options.`:item.review?.reason||item.recommendation?.reason||"Open routing options"} className={`min-w-0 flex-1 cursor-pointer truncate text-left tnum text-[10px] ${waiting&&!item.destination&&["response_needed","unreviewed"].includes(status)?"text-hold":"text-faint"}`}>{footer}</button>}
       <div className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
         <button type="button" disabled={disabled||!canRoute} onClick={()=>void act("route")} aria-label={canRoute?`Route to ${name(item.suggested!)}`:"Route to suggested conversation"} title={canRoute?`Route to ${name(item.suggested!)}`:"Choose an existing conversation"} className={actionClass}><Icon name="send" size={13}/></button>
         <button type="button" disabled={disabled} onClick={()=>{setDraftOpen(true);void act("draft");}} aria-label={draft?"Regenerate inline response":"Generate inline response"} title="Draft a response here" className={actionClass}><Icon name="refresh" size={13}/></button>

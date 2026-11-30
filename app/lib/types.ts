@@ -78,6 +78,7 @@ export interface TaskItem {
 }
 
 export interface InboxItem {
+  contextSubmission?:{agentId:string;entryId:number}|null;
   revision?: number;
   contextRevision?: number;
   destination?:{agentId:string;blocked:boolean};

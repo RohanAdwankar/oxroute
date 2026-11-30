@@ -23,6 +23,8 @@ mod dm_inbox;
 mod inbox_display;
 mod inbox_arrivals;
 mod inbox_clear;
+mod inbox_context;
+pub use inbox_context::InboxContextSubmission;
 mod inbox_review;
 mod inbox_threads;
 mod slack_invocations;
@@ -141,6 +143,13 @@ CREATE TABLE IF NOT EXISTS inbox_dismissals (
     through_sequence INTEGER NOT NULL,
     entry_id INTEGER NOT NULL,
     count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS inbox_context_submissions (
+    signal_id TEXT NOT NULL REFERENCES signals(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    agent_id TEXT NOT NULL,
+    entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+    PRIMARY KEY(signal_id,revision)
 );
 CREATE TABLE IF NOT EXISTS inbox_arrivals (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -457,6 +466,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        inbox_context::backfill(&conn)?;
         let reader = if let Some(path) = conn.path().filter(|path| !path.is_empty()) {
             let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             reader.pragma_update(None, "busy_timeout", 30_000)?;
@@ -469,6 +479,7 @@ impl Store {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        inbox_context::backfill(&conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
             reader: None,
@@ -1495,6 +1506,7 @@ impl Store {
                 params![agent_id, at, text, detail, request_id], read_entry,
             )?;
             task_priorities::consume_quotes(&transaction,&entry)?;
+            inbox_context::consume(&transaction,&entry.agent_id,entry.id,&entry.detail)?;
             transaction.commit()?;
             Ok(Some(entry))
         })
@@ -2262,7 +2274,7 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<InboxItem> {
     let agent_ids: Vec<String> =
         serde_json::from_str(&row.get::<_, String>("agent_ids")?).unwrap_or_default();
     Ok(InboxItem {
-        revision:row.get("revision")?,context_revision:0,review:None,destination:None,group:None,
+        revision:row.get("revision")?,context_revision:0,review:None,destination:None,group:None,context_submission:None,
         display: None,
         signal: Signal {
             id: row.get("id")?,

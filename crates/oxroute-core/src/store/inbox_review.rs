@@ -166,7 +166,10 @@ impl Store {
                         let mut changed=member.review.unwrap_or_default();changed.state=if action.action=="resolve" {"resolved"}else{"unreviewed"}.into();
                         changed.reason=if action.action=="resolve" {"Marked resolved by you"}else{""}.into();changed.resolved_by=None;changed.resolved_action_id=(action.action=="resolve").then(||action.request_id.clone());
                         tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![format!("inbox-review:{}",member.signal.id),serde_json::to_string(&changed)?])?;
-                        if action.action=="reopen" {tx.execute("DELETE FROM kv WHERE key=?1",[format!("routing-advice:{}",member.signal.id)])?;}
+                        if action.action=="reopen" {
+                            tx.execute("DELETE FROM kv WHERE key=?1",[format!("routing-advice:{}",member.signal.id)])?;
+                            tx.execute("DELETE FROM inbox_context_submissions WHERE signal_id=?1 AND revision=?2",params![member.signal.id,member.revision])?;
+                        }
                         if member.signal.id==id {review=changed;}
                     }
                 },

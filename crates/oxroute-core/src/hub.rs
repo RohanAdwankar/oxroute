@@ -1313,6 +1313,7 @@ impl Hub {
             }
         }
         self.emit(Event::Timeline { entry: Box::new(entry.clone()) });
+        if entry.detail.starts_with("diff-attachments:") {self.emit(Event::Sync);}
         // Once accepted, a disconnected HTTP request must not cancel delivery.
         let hub = self.clone();
         tokio::spawn(async move {
