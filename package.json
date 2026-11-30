@@ -9,6 +9,7 @@
     "lint": "eslint"
   },
   "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "diff": "^9.0.0",
@@ -17,12 +18,16 @@
     "gifuct-js": "^2.1.2",
     "highlight.js": "^11.12.0",
     "lowlight": "^3.3.0",
+    "mathjax-full": "3.2.1",
+    "mdast-util-from-markdown": "2.1.0",
     "next": "16.3.5",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "react-markdown": "^10.1.0",
     "rehype-highlight": "^7.0.2",
-    "remark-gfm": "^4.0.1"
+    "rehype-mathjax": "7.1.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "6.0.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

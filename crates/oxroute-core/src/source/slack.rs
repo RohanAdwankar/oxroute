@@ -35,9 +35,53 @@ pub struct SlackSource {
     /// silence: this is a private interface to a machine that runs commands.
     allowed_user: String,
     http: reqwest::Client,
+    math_renderer: std::path::PathBuf,
 }
 
 impl SlackSource {
+    async fn post_text(&self, target: &Target, text: &str) -> Result<Vec<Posted>> {
+        let mut messages = Vec::new();
+        for chunk in split_message(text) {
+            let response = self
+                .call(
+                    "chat.postMessage",
+                    json!({
+                        "channel": target.conversation,
+                        "thread_ts": target.thread_key,
+                        "markdown_text": chunk,
+                    }),
+                )
+                .await?;
+            let id=response.get("ts").and_then(Value::as_str).context("Slack posted without a timestamp")?.into();
+            messages.push(Posted { conversation: target.conversation.clone(), id });
+        }
+        Ok(messages)
+    }
+
+    async fn reply_math(&self, target:&Target, text:&str)->Result<Vec<Posted>> {
+        use tokio::io::AsyncWriteExt;
+        #[derive(serde::Deserialize)]
+        struct Part { text:String, file:Option<String> }
+        let directory=std::env::temp_dir().join(new_id("equations"));
+        tokio::fs::create_dir(&directory).await?;
+        let result=async {
+            let mut process=tokio::process::Command::new("node").arg(&self.math_renderer)
+                .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
+            process.stdin.take().context("math renderer input unavailable")?.write_all(&serde_json::to_vec(&json!({"text":text,"directory":directory}))?).await?;
+            let output=tokio::time::timeout(Duration::from_secs(60),process.wait_with_output()).await??;
+            anyhow::ensure!(output.status.success(),"equation rendering failed: {}",String::from_utf8_lossy(&output.stderr));
+            let parts:Vec<Part>=serde_json::from_slice(&output.stdout)?;
+            let mut messages=Vec::new();
+            for part in parts {
+                if let Some(file)=part.file { messages.extend(self.upload(target,&[file]).await?); }
+                else if !part.text.trim().is_empty() { messages.extend(self.post_text(target,&part.text).await?); }
+            }
+            Ok(messages)
+        }.await;
+        let _=tokio::fs::remove_dir_all(directory).await;
+        result
+    }
+
     pub fn new(
         app_token: impl Into<String>,
         bot_token: impl Into<String>,
@@ -45,6 +89,7 @@ impl SlackSource {
     ) -> Self {
         SlackSource {
             api: API.into(),
+            math_renderer: std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/oxroute/math/render.mjs"),
             app_token: app_token.into(),
             bot_token: bot_token.into(),
             allowed_user: allowed_user.into(),
@@ -342,26 +387,11 @@ impl Source for SlackSource {
     }
 
     async fn reply(&self, target: &Target, text: &str) -> Result<Reply> {
-        let mut last = target.thread_key.clone();
-        let mut messages = Vec::new();
-        for chunk in split_message(text) {
-            let response = self
-                .call(
-                    "chat.postMessage",
-                    json!({
-                        "channel": target.conversation,
-                        "thread_ts": target.thread_key,
-                        "markdown_text": chunk,
-                    }),
-                )
-                .await?;
-            last = response.get("ts").and_then(Value::as_str).context("Slack posted without a timestamp")?.into();
-            messages.push(Posted { conversation: target.conversation.clone(), id: last.clone() });
-        }
-        Ok(Reply {
-            permalink: self.permalink(&target.conversation, &last).await.unwrap_or_default(),
-            messages,
-        })
+        let messages = if text.contains('$') || text.contains("\\(") || text.contains("\\[") || text.contains("\\begin{") {
+            self.reply_math(target, text).await?
+        } else { self.post_text(target, text).await? };
+        let last=messages.last().map(|message|message.id.as_str()).unwrap_or(&target.thread_key);
+        Ok(Reply {permalink:self.permalink(&target.conversation,last).await.unwrap_or_default(),messages})
     }
 
     async fn link_button(&self, target: &Target, title: &str, url: &str) -> Result<String> {
@@ -650,7 +680,9 @@ mod tests {
     use super::*;
 
     fn source() -> SlackSource {
-        SlackSource::new("xapp-test", "xoxb-test", "U_ME")
+        let mut source=SlackSource::new("xapp-test", "xoxb-test", "U_ME");
+        source.math_renderer=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rendering/render.mjs");
+        source
     }
 
     #[test]
@@ -727,6 +759,8 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::<(String,Value)>::new()));
+        let uploads=Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let received=uploads.clone();
         let seen = requests.clone();
         let api = endpoint.clone();
         let router = Router::new().route("/chat.postMessage", post(move |Json(body): Json<Value>| {
@@ -739,7 +773,7 @@ mod tests {
             }
         })).route("/chat.getPermalink", get(|| async {Json(json!({"ok":true,"permalink":"https://example.invalid/message"}))}))
         .route("/files.getUploadURLExternal", post(move || {let api=api.clone(); async move {Json(json!({"ok":true,"file_id":"F1","upload_url":format!("{api}/bytes")}))}}))
-        .route("/bytes", post(|| async {"ok"}))
+        .route("/bytes", post(move |bytes:axum::body::Bytes| {let received=received.clone();async move {received.lock().unwrap().push(bytes.to_vec());"ok"}}))
         .route("/files.completeUploadExternal", post({let seen=requests.clone(); move |Json(body):Json<Value>| {let seen=seen.clone(); async move {seen.lock().unwrap().push(("file".into(),body)); Json(json!({"ok":true,"files":[{"shares":{"private":{"D1":[{"ts":"file-message"}]}}}]}))}}}));
         let server = tokio::spawn(async move {axum::serve(listener,router).await.unwrap()});
         let mut slack = source();
@@ -756,13 +790,23 @@ mod tests {
         let files = slack.upload(&target,&[path.to_string_lossy().into_owned()]).await.unwrap();
         assert_eq!(files[0].id,"file-message");
         tokio::fs::remove_file(path).await.unwrap();
-        let requests=requests.lock().unwrap();
-        assert_eq!(requests.len(),5);
-        for (_,body) in requests.iter().filter(|(_,body)| body["text"] != "Thread reply" && body["markdown_text"] != "Thread reply") {
-            assert!(body.get("thread_ts").is_none(),"main-chat posts must omit thread_ts");
+        {
+            let recorded=requests.lock().unwrap();
+            assert_eq!(recorded.len(),5);
+            for (_,body) in recorded.iter().filter(|(_,body)| body["text"] != "Thread reply" && body["markdown_text"] != "Thread reply") {
+                assert!(body.get("thread_ts").is_none(),"main-chat posts must omit thread_ts");
+            }
+            assert_eq!(recorded[3].1["thread_ts"],"existing");
+            assert_eq!(recorded[4].1["channel_id"],"D1");
         }
-        assert_eq!(requests[3].1["thread_ts"],"existing");
-        assert_eq!(requests[4].1["channel_id"],"D1");
+        let math=slack.reply(&Target::new(SOURCE,"D1","existing"),r"Before \(\frac{x}{y}\) after, with `$literal$`.").await.unwrap();
+        assert_eq!(math.messages.len(),3);
+        let recorded=requests.lock().unwrap();
+        assert_eq!(recorded[5].1["markdown_text"],"Before ");
+        assert_eq!(recorded[6].0,"file");
+        assert_eq!(recorded[7].1["markdown_text"]," after, with `$literal$`.");
+        assert!(recorded[5..].iter().all(|(_,body)|body["thread_ts"]=="existing"));
+        assert_eq!(&uploads.lock().unwrap().last().unwrap()[..8],b"\x89PNG\r\n\x1a\n");
         server.abort();
     }
 

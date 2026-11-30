@@ -18,8 +18,14 @@ class DeploymentRecovery(unittest.TestCase):
             with self.subTest(fail_restart=fail_restart), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 state, commands, release = [root / name for name in ("state", "commands", "release")]
-                for path in (state, commands, release / "bin", release / "web/.next"):
+                for path in (state, commands, release / "bin", release / "web/.next", release / "math"):
                     path.mkdir(parents=True)
+                (release / "math/render.mjs").write_text("new renderer")
+                math = root / "math"
+                old_math = root / "old-math"
+                old_math.mkdir()
+                (old_math / "render.mjs").write_text("previous renderer")
+                math.symlink_to(old_math)
                 daemon = release / "bin/oxrouted"
                 daemon.write_bytes(b"fixture binary")
                 daemon.chmod(0o755)
@@ -56,6 +62,7 @@ class DeploymentRecovery(unittest.TestCase):
                     ('agent_binary=$HOME/.local/bin/oxroute-agent', f'agent_binary={agent_binary}'),
                     ('tui_binary=$HOME/.local/bin/oxroute', f'tui_binary={tui_binary}'),
                     ('web=$HOME/.local/share/oxroute/web', f'web={web}'),
+                    ('math=$HOME/.local/share/oxroute/math', f'math={math}'),
                     ('database=$HOME/.local/state/oxroute/oxroute.sqlite3', f'database={root}/database'),
                     ('sleep 2', 'sleep 0'),
                 ]:
@@ -95,6 +102,7 @@ esac
                 self.assertNotEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(pending.exists(), "A failed release must leave the retry queue: " + result.stderr)
                 self.assertTrue((state / "failed-deployment.json").exists())
+                self.assertEqual((math / "render.mjs").read_text(), "previous renderer")
                 if not fail_restart:
                     self.assertFalse((root / "task-updates").exists(), "Rollback must preserve human task states")
                 calls = (root / "services").read_text()

@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import mathjax from "mathjax-full/package.json";
 
 // The browser only ever talks to this origin. The events route is handled in
 // app/api/events so its stream is not buffered by a rewrite; the remaining
@@ -7,6 +8,7 @@ const daemon = process.env.OXROUTE_DAEMON ?? "http://127.0.0.1:8787";
 const version = process.env.OXROUTE_WEB_VERSION;
 
 const nextConfig: NextConfig = {
+  compiler: {define: {PACKAGE_VERSION: mathjax.version}},
   generateBuildId: async () => {
     if (!version) throw new Error("Build the frontend with npm run build");
     return version;
