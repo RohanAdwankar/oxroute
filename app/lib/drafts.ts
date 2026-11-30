@@ -5,6 +5,8 @@
  * fleet, another session -- and what you had typed went with it. It lives
  * out here instead, under the name of whatever you were typing to.
  */
+import {isInboxSource} from "./inbox-context";
+
 const drafts = new Map<string, string>();
 export type QuoteReference = {agentId:string;contextAgentId?:string;title:string;reviewId?:string;taskId?:string;evidenceEntryIds?:number[]};
 export type InboxSource = {id:string;revision:number;contextRevision:number;source:string;label:string;url?:string;members:{id:string;revision:number}[]};
@@ -30,10 +32,18 @@ export function clearDraft(who: string): void {
   window.dispatchEvent(new CustomEvent(DRAFT_CHANGED, { detail: who }));
 }
 
-export function diffsFor(who: string): DiffQuote[] { return diffDrafts.get(who) ?? []; }
+function validQuote(value:unknown):value is DiffQuote {
+  if(!value||typeof value!=="object")return false;const quote=value as DiffQuote,reference=quote.reference;
+  return typeof quote.text==="string"&&typeof quote.path==="string"&&Array.isArray(quote.rows)&&quote.rows.every(row=>row&&typeof row.text==="string"&&[row.old,row.next].every(line=>line===null||Number.isSafeInteger(line)))&&(quote.inbox==null||isInboxSource(quote.inbox))&&(reference==null||([reference.agentId,reference.title].every(value=>typeof value==="string")&&[reference.contextAgentId,reference.reviewId,reference.taskId].every(value=>value==null||typeof value==="string")&&(reference.evidenceEntryIds==null||(Array.isArray(reference.evidenceEntryIds)&&reference.evidenceEntryIds.every(Number.isSafeInteger)))))&&(quote.decision==null||(typeof quote.decision.id==="string"&&typeof quote.decision.revision==="string"));
+}
+export function diffsFor(who: string): DiffQuote[] {
+  if(!diffDrafts.has(who))try{const saved=JSON.parse(sessionStorage.getItem(`oxroute.quotes.${who}`)??"[]");if(Array.isArray(saved))diffDrafts.set(who,saved.filter(validQuote));}catch{ /* Active quotes remain usable when storage is unavailable. */ }
+  return diffDrafts.get(who)??[];
+}
 export function keepDiffs(who: string, diffs: DiffQuote[]): void {
   if (diffs.length) diffDrafts.set(who, diffs);
   else diffDrafts.delete(who);
+  try{if(diffs.length)sessionStorage.setItem(`oxroute.quotes.${who}`,JSON.stringify(diffs));else sessionStorage.removeItem(`oxroute.quotes.${who}`);}catch{ /* Preserve the active draft when browser storage is unavailable. */ }
 }
 
 export function draftFor(who: string): string {

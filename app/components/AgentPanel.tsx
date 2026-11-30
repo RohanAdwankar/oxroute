@@ -267,7 +267,11 @@ export function AgentPanel({
     setSpeaking(true);
     speak(reply.text, () => setSpeaking(false));
   }, [talking, view.timeline]);
-  const [diffs, setDiffs] = useState(() => diffsFor(view.agent.id));
+  const [diffs, drawDiffs] = useState(() => diffsFor(view.agent.id));
+  const setDiffs=useCallback((change:DiffQuote[]|((current:DiffQuote[])=>DiffQuote[]))=>{
+    const next=typeof change==="function"?change(diffsFor(view.agent.id)):change;
+    keepDiffs(view.agent.id,next);drawDiffs(next);
+  },[view.agent.id]);
   const composed = [...diffs.map(quote => quote.text.trim()), draft.trim()].filter(Boolean).join("\n\n");
   const [reviewingGit, setReviewingGit] = useState<boolean | null>(null);
   const [reviewId, setReviewId] = useState<string | null>(null);
@@ -435,7 +439,6 @@ export function AgentPanel({
   }
 
   useEffect(() => keepDraft(agent.id, draft), [agent.id, draft]);
-  useEffect(() => keepDiffs(agent.id, diffs), [agent.id, diffs]);
   useEffect(() => {
     const receive = (event: Event) => {
       if ((event as CustomEvent<string>).detail === agent.id) { setDraft(draftFor(agent.id)); setDiffs(diffsFor(agent.id)); }

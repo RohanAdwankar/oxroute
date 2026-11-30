@@ -4,6 +4,13 @@ import type {InboxItem} from "./types";
 
 const mime="application/x-oxroute-inbox";
 export const acceptsInboxDrop=(transfer:DataTransfer)=>transfer.types.includes(mime);
+export function isInboxSource(value:unknown):value is InboxSource {
+  if(!value||typeof value!=="object")return false;const source=value as InboxSource;
+  return [source.id,source.source,source.label].every(value=>typeof value==="string")&&[source.revision,source.contextRevision].every(Number.isSafeInteger)&&(source.url===undefined||typeof source.url==="string")&&Array.isArray(source.members)&&source.members.every(member=>member&&typeof member.id==="string"&&Number.isSafeInteger(member.revision));
+}
+export function inboxSourceHref(value?:string){
+  try{const url=new URL(value??"");if(["http:","https:"].includes(url.protocol))return value;}catch{ /* Keep source context readable without an invalid link. */ }
+}
 const quote=(inbox:InboxSource,body:string):DiffQuote=>({inbox,path:"Inbox source",rows:[{text:body,old:null,next:null}],text:[
   `Inbox source: ${inbox.source}`,`Source item: ${inbox.id}`,`Source revision: ${inbox.revision}`,`Context revision: ${inbox.contextRevision}`,
   `Source label: ${inbox.label}`,inbox.url&&`Source link: ${inbox.url}`,inbox.members.length&&`Source members: ${JSON.stringify(inbox.members)}`,`Source message:\n${body}`,
@@ -17,7 +24,7 @@ export function startInboxDrag(event:DragEvent,item:InboxItem){
 
 export function inboxDrop(transfer:DataTransfer):DiffQuote {
   const {inbox,body}=JSON.parse(transfer.getData(mime));
-  if(!inbox||typeof body!=="string"||![inbox.id,inbox.source,inbox.label].every(value=>typeof value==="string")||![inbox.revision,inbox.contextRevision].every(Number.isSafeInteger)||(inbox.url!=null&&typeof inbox.url!=="string")||!Array.isArray(inbox.members)||inbox.members.some((member:{id:unknown;revision:unknown})=>!member||typeof member.id!=="string"||!Number.isSafeInteger(member.revision)))throw new Error("Could not attach the Inbox source. Drag the item again.");
+  if(typeof body!=="string"||!isInboxSource(inbox))throw new Error("Could not attach the Inbox source. Drag the item again.");
   return quote(inbox,body);
 }
 
