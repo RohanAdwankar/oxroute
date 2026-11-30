@@ -17,6 +17,7 @@ import { Copyable } from "./Copyable";
 import { Sketch, type SketchHandle } from "./composer/Sketch";
 import { acceptsFileDrop, useUploads } from "../lib/uploads";
 import { DRAFT_CHANGED, draftFor, keepDraft, diffsFor, keepDiffs, type DiffQuote } from "../lib/drafts";
+import {acceptsInboxDrop,inboxDrop,inboxQuoteKey} from "../lib/inbox-context";
 import { speak, useDictation } from "../lib/dictation";
 import { usePinnedMessages } from "../lib/pinned-messages";
 import DiffAttachment from "./DiffAttachment";
@@ -278,6 +279,7 @@ export function AgentPanel({
   const sendingPin = useRef<string | null>(null);
   const [pinPending, setPinPending] = useState<string | null>(null);
   const [draggingImages, setDraggingImages] = useState(false);
+  const [draggingInbox,setDraggingInbox]=useState(false),[inboxDropError,setInboxDropError]=useState("");
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [quoteMenu, setQuoteMenu] = useState<LineMenu | null>(null);
@@ -729,6 +731,7 @@ export function AgentPanel({
       data-agent-panel
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       onDragOver={(event) => {
+        if(acceptsInboxDrop(event.dataTransfer)){event.preventDefault();event.dataTransfer.dropEffect="copy";setDraggingInbox(true);return;}
         if (!acceptsFileDrop(event.dataTransfer)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
@@ -737,9 +740,16 @@ export function AgentPanel({
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
           setDraggingImages(false);
+          setDraggingInbox(false);
         }
       }}
       onDrop={(event) => {
+        if(acceptsInboxDrop(event.dataTransfer)){
+          event.preventDefault();event.stopPropagation();setDraggingInbox(false);setInboxDropError("");
+          try{const quote=inboxDrop(event.dataTransfer);setDiffs(current=>current.some(saved=>inboxQuoteKey(saved)===inboxQuoteKey(quote))?current:[...current,quote]);}
+          catch(error){setInboxDropError(error instanceof Error?error.message:"Could not attach the Inbox source.");}
+          return;
+        }
         if (!acceptsFileDrop(event.dataTransfer)) return;
         event.preventDefault();
         setDraggingImages(false);
@@ -1111,6 +1121,8 @@ export function AgentPanel({
           onReplace={pictures.replace}
           onNote={text => setDraft(current => [current, text].filter(Boolean).join("\n\n"))}
         />
+        {draggingInbox&&<p role="status" className="px-3 py-1 text-[12px] text-mid">Drop to attach source</p>}
+        {inboxDropError&&<p role="alert" className="px-3 py-1 text-[12px] text-remove">{inboxDropError}</p>}
         <div className="px-3">{diffs.map((quote, index) => <DiffAttachment key={index} quote={quote} onRemove={() => setDiffs(current => current.filter((_, at) => at !== index))} />)}</div>
         {(voice.error || voice.status) && <p role={voice.error ? "alert" : "status"} className={`px-3 py-1 text-[12px] break-words ${voice.error ? "text-remove" : "text-mid"}`}>{voice.error || voice.status}</p>}
         <div data-composer-row className="flex items-stretch">
