@@ -89,6 +89,11 @@ try{
  assert.deepEqual((await api('/api/focus/inbox')).items,[record],'Retries retain one local draft');
  const inbox=await api('/api/focus/inbox');assert.equal(inbox.total,1);assert.equal(inbox.pendingCount,1);assert.equal(inbox.nextOffset,null);assert.deepEqual(inbox.coverage,{},'Manual observation checkpoints cannot certify collection coverage');
  assert.deepEqual((await api('/api/focus/inbox?offset=100')).items,[],'Inbox pagination is available through the daemon API');
+ const receipt=workerHistory.find(entry=>entry.kind==='coordination');assert.ok(receipt);
+ const rejectedBatch=await fetch(base+'/api/focus/inbox',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:focus.id,items:[{...record,summary:'Candidate replacement'},{...record,itemId:'other-observation',state:'no_response_needed',resolutionEntries:[receipt.id]}],checkpoints:{outlook:'candidate-position'}})});
+ assert.equal(rejectedBatch.status,400,'Internal receipts are ineligible resolution evidence');
+ const errorBody=await rejectedBatch.text();assert.ok(Buffer.byteLength(errorBody)<=4096);const failure=JSON.parse(errorBody);assert.equal(typeof failure.error,'string');assert.ok(failure.error.length>0,'HTTP failure retains a diagnostic body');
+ const unchanged=await api('/api/focus/inbox');assert.deepEqual(unchanged.items,[record],'An ineligible member cannot partially replace another observation');assert.deepEqual(unchanged.checkpoints,update.checkpoints,'A rejected batch cannot advance collection checkpoints');
  const evidence=(await api(`/api/agents/${workers[0].agent.id}`)).timeline.find(entry=>entry.kind==='you');
  const conditional={...record,itemId:'conditional-request',state:'no_response_needed',summary:'Accepted route awaits external wording; an alternative route retains its confirmation prerequisite.',draft:null,resolutionEntries:[evidence.id]};
  await api('/api/focus/inbox',{agentId:focus.id,items:[conditional]},'PUT');
@@ -145,7 +150,7 @@ try{
  const policy=JSON.parse(policyLine.slice(policyLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(focusTurns().every(turn=>turn.input.some(input=>input.text?.includes(policy))),'Every Focus turn receives the maintained canonical inbox and decision policy unchanged');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(policy)),`${scope} turns retain the same canonical policy`);
- for(const name of ['BEHAVIOR_MAINTENANCE_GUIDANCE','ARTIFACT_CONTEXT_GUIDANCE','INTERFACE_GUIDANCE','PUBLICATION_EVIDENCE_GUIDANCE','OUTCOME_VALIDATION_GUIDANCE','OUTCOME_OWNERSHIP_GUIDANCE']){
+ for(const name of ['FOCUS_INBOX_WRITE_GUIDANCE','BEHAVIOR_MAINTENANCE_GUIDANCE','ARTIFACT_CONTEXT_GUIDANCE','INTERFACE_GUIDANCE','PUBLICATION_EVIDENCE_GUIDANCE','OUTCOME_VALIDATION_GUIDANCE','OUTCOME_OWNERSHIP_GUIDANCE']){
   const line=source.split('\n').find(line=>line.startsWith(`const ${name}:`));const instruction=JSON.parse(line.slice(line.indexOf('=')+1).trim().slice(0,-1));
   if(name==='INTERFACE_GUIDANCE')assert.ok((await readFile(new URL('../AGENTS.md',import.meta.url),'utf8')).includes(instruction.trim()),'Runtime interface guidance matches the maintained repository instructions');
   for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(instruction)),`${scope} turns retain canonical ${name}`);
