@@ -569,6 +569,8 @@ pub struct InboxDisplay {
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
     #[serde(default)]
+    pub context_submission:Option<crate::store::InboxContextSubmission>,
+    #[serde(default)]
     pub revision: i64,
     #[serde(default)]
     pub context_revision: i64,
@@ -765,6 +767,7 @@ mod tests {
         assert_eq!(encoded["agentId"], "a");
 
         let item = InboxItem {
+            context_submission:None,
             revision:0,context_revision:0,review:None,destination:None,group:None,
             display: None,
             signal,

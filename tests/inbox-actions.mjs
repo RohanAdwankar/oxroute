@@ -42,7 +42,7 @@ const read=async path=>{const r=await fetch(base+path);assert.ok(r.ok,path+': '+
 const post=async(path,body)=>{const r=await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});assert.ok(r.ok,path+': '+r.status+' '+await r.clone().text());return r.json();};
 const healthy=()=>until(async()=>{try{return(await fetch(base+'/api/health')).ok;}catch{return false;}},'Disposable daemon readiness');
 const proxy=createServer((req,res)=>{const upstream=request(new URL(req.url,req.url.startsWith('/api/')&&!req.url.startsWith('/api/version')?base:process.env.TEST_URL),{method:req.method,headers:req.headers},reply=>{res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);});upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});req.pipe(upstream);res.on('close',()=>upstream.destroy());});
-const web='http://127.0.0.1:'+await listen(proxy);let browser,db;
+const web='http://127.0.0.1:'+await listen(proxy);let browser,db,page;
 const body=(item,action,extra={})=>({requestId:crypto.randomUUID(),revision:item.revision,contextRevision:item.contextRevision,action,...extra});
 try{
  await healthy();for(const name of ['automatic-titles','automatic-tags','next-action-suggestions','recommendation-learning'])await post('/api/'+name,{enabled:false});
@@ -56,7 +56,7 @@ try{
  db.prepare("INSERT INTO kv(key,value) VALUES('review:independent','{\"status\":\"pending\"}')").run();
  const originalTasks=await read('/api/tasks'),agentCount=(await read('/api/state')).agents.length;
  const originalMessages=db.prepare('SELECT * FROM inbox_messages ORDER BY external_id').all();
- browser=await chromium.launch();const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[];page.on('pageerror',e=>errors.push(String(e)));
+ browser=await chromium.launch();page=await browser.newPage({viewport:{width:1280,height:900}});const errors=[];page.on('pageerror',e=>errors.push(String(e)));
  await page.goto(web);
  const row=page.locator('[data-inbox-item]').filter({has:page.getByText('Current source',{exact:true})});
  await row.waitFor();await row.hover();
@@ -191,18 +191,43 @@ try{
  assert.deepEqual(await read('/api/tasks'),originalTasks);assert.equal(db.prepare("SELECT value FROM kv WHERE key='review:independent'").get().value,'{"status":"pending"}');
  const contextSource=await post('/api/signal',{source:'outlook-inbox',conversation:'context-source',threadKey:'context-message',label:'Attached source',text:'Compare the retained source evidence before the next action.'});
  const contextItem=await read('/api/intake/'+contextSource.signal);
+ db.prepare('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('inbox-review:'+contextSource.signal,JSON.stringify({...contextItem.review,state:'response_needed',reason:'Source reply still pending',contextRevision:contextItem.contextRevision}));
  await page.goto(web+'/?agent='+owner.id);const contextPanel=page.locator('[data-agent-panel]'),contextComposer=contextPanel.locator('[data-composer]'),contextRow=page.locator('[data-inbox-item]').filter({has:page.getByText('Attached source',{exact:true})});await contextComposer.waitFor();
  if(!await contextRow.isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();await contextRow.waitFor();await contextComposer.fill('Keep the source as context.');
  const beforeDropTurns=turns.filter(turn=>!turn.outputSchema).length,beforeDropEntries=db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n;
- await contextRow.getByRole('button',{name:'Open Inbox item',exact:true}).dragTo(contextComposer);await contextPanel.getByRole('region',{name:'Attached Inbox context'}).waitFor();
+ await contextRow.getByRole('button',{name:'Open Inbox item',exact:true}).dragTo(contextComposer);await contextPanel.locator('footer').getByRole('region',{name:'Attached Inbox context'}).waitFor();
  assert.equal(await contextComposer.inputValue(),'Keep the source as context.');assert.equal(turns.filter(turn=>!turn.outputSchema).length,beforeDropTurns);assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n,beforeDropEntries,'Drop never submits a chat turn');
  assert.equal((await read('/api/intake/'+contextSource.signal)).state,'waiting');assert.deepEqual(await read('/api/tasks'),originalTasks);
- await page.reload();await contextComposer.waitFor();await contextPanel.getByRole('region',{name:'Attached Inbox context'}).waitFor();assert.equal(await contextComposer.inputValue(),'Keep the source as context.');assert.equal(turns.filter(turn=>!turn.outputSchema).length,beforeDropTurns,'Reload restores the source draft without invoking a model');
+ await page.reload();await contextComposer.waitFor();await contextPanel.locator('footer').getByRole('region',{name:'Attached Inbox context'}).waitFor();assert.equal(await contextComposer.inputValue(),'Keep the source as context.');assert.equal(turns.filter(turn=>!turn.outputSchema).length,beforeDropTurns,'Reload restores the source draft without invoking a model');
+ let rejectedSubmission=false;await page.route('**/api/say',async route=>{rejectedSubmission=true;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({error:'Local submission unavailable'})});});
+ await contextPanel.getByRole('button',{name:'Send message',exact:true}).click();await until(()=>rejectedSubmission,'Failed submission did not reach the local transport');
+ await until(()=>contextPanel.getByRole('button',{name:'Send message',exact:true}).isEnabled(),'Failed submission did not recover');
+ assert.equal((await read('/api/intake/'+contextSource.signal)).contextSubmission,null);assert.equal(await contextComposer.inputValue(),'Keep the source as context.');await contextPanel.locator('footer').getByRole('region',{name:'Attached Inbox context'}).waitFor();assert.equal(turns.filter(turn=>!turn.outputSchema).length,beforeDropTurns);
+ await page.unroute('**/api/say');
  await contextPanel.getByRole('button',{name:'Send message',exact:true}).click();await until(()=>turns.filter(turn=>!turn.outputSchema).length===beforeDropTurns+1,'Explicit source-context submission did not reach the local harness');
  const attachedEntry=(await read('/api/agents/'+owner.id)).timeline.findLast(entry=>entry.kind==='you'&&entry.detail.startsWith('diff-attachments:'));
  const sourceQuote=JSON.parse(attachedEntry.detail.slice('diff-attachments:'.length))[0];assert.equal(sourceQuote.inbox.id,contextSource.signal);assert.equal(sourceQuote.inbox.revision,contextItem.revision);assert.equal(sourceQuote.inbox.contextRevision,contextItem.contextRevision);assert.equal(sourceQuote.rows[0].text,contextItem.signal.text);assert.ok(attachedEntry.text.includes(contextItem.signal.text));assert.deepEqual(await read('/api/tasks'),originalTasks);
  const contextInput=JSON.stringify(turns.filter(turn=>!turn.outputSchema).at(-1).input);assert.ok(contextInput.includes(contextSource.signal)&&contextInput.includes(contextItem.signal.text),'The real local harness receives source identity and quoted content');
+ const acceptedContext=await read('/api/intake/'+contextSource.signal);assert.deepEqual(acceptedContext.contextSubmission,{agentId:owner.id,entryId:attachedEntry.id});assert.equal(acceptedContext.state,'waiting');assert.equal(acceptedContext.review.state,'response_needed','Submitting context retains the actual source-response obligation');assert.equal(acceptedContext.destination,undefined);assert.equal(db.prepare('SELECT state FROM inbox_attention WHERE id=?').get(contextSource.signal).state,'response_needed');
+ await page.reload();await contextComposer.waitFor();const handled=page.getByRole('button',{name:/Handled ·/});await handled.click();await contextRow.getByRole('link',{name:'Context in Source investigation · Reply pending',exact:true}).waitFor();
+ for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
+  const viewport={width:Math.round(width/zoom),height:Math.round(900/zoom)};await page.setViewportSize(viewport);await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});
+  if(!await contextRow.isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
+  await contextRow.scrollIntoViewIfNeeded();assert.ok(await contextRow.evaluate(node=>node.scrollWidth<=node.clientWidth+1),'Submitted context and its destination stay reachable');
+  if(process.env.INBOX_SCREENSHOTS)await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'submitted-'+width+'-'+zoom+'.png'),clip:{x:0,y:0,...viewport},captureBeyondViewport:false});
+ }
+ await page.setViewportSize({width:1280,height:900});await cdp.send('Emulation.clearDeviceMetricsOverride');
+ const submittedLink=contextRow.getByRole('link',{name:'Context in Source investigation · Reply pending',exact:true});assert.equal(new URL(await submittedLink.getAttribute('href'),web).searchParams.get('entry'),String(attachedEntry.id));await submittedLink.click();await contextPanel.locator(`[data-entry="${attachedEntry.id}"]`).waitFor();
+ await post('/api/signal',{source:'outlook-inbox',conversation:'context-source',threadKey:'context-message',label:'Attached source',text:'A later source arrival requires a separate context decision.'});
+ const laterGroup=(await read('/api/state')).inbox.find(item=>item.signal.conversation==='context-source');assert.equal(laterGroup.contextSubmission,null,'New arrivals retain a separate context decision');assert.ok(laterGroup.revision>acceptedContext.revision,'Updated mail context has a new aggregate revision');assert.equal((await read('/api/intake/'+contextSource.signal)).contextSubmission,null);assert.deepEqual(await read('/api/tasks'),originalTasks);
+ await contextRow.getByRole('button',{name:'Open Inbox item',exact:true}).dragTo(contextComposer);await contextPanel.locator('footer').getByRole('region',{name:'Attached Inbox context'}).waitFor();await contextComposer.fill('Keep the updated source as context.');await contextPanel.getByRole('button',{name:'Send message',exact:true}).click();
+ await until(async()=>Boolean((await read('/api/intake/'+contextSource.signal)).contextSubmission),'Updated source context was not accepted');
+ if(!await contextRow.isVisible())await handled.click();await contextRow.getByRole('button',{name:'Mark resolved',exact:true}).click();await contextRow.getByRole('button',{name:'Review again',exact:true}).waitFor();await contextRow.getByRole('button',{name:'Review again',exact:true}).click();
+ await until(async()=>!(await read('/api/intake/'+contextSource.signal)).contextSubmission,'Explicit review-again did not restore its context decision');assert.equal((await read('/api/agents/'+owner.id)).timeline.find(entry=>entry.id===attachedEntry.id).detail,attachedEntry.detail,'Reopening retains the submitted source history');assert.deepEqual(await read('/api/tasks'),originalTasks);
+ assert.deepEqual(errors,[]);
+ console.log('Accepted context retires exact source revisions with a durable destination link; failed sends, unsent recovery, source replies, later arrivals and explicit reopening remain independent.');
  console.log('Real browser Inbox drag stages exact source context without chat/model action; explicit local submission retains source identity/revisions and quote through native storage and harness input.');
  console.log('Original/accepted provider-root destination inheritance, zero model router calls, grouped history, anchor/scroll retention, later-arrival resolve boundary, manual reroute, stopped-owner and restart isolation pass.');
  console.log('Real daemon inline local generation/edit/error retention, no conversation creation, resolve/recovery, stale prediction rejection, durable deduped internal route/restart, task/review/history preservation and desktop/narrow80/100/125% controls pass.');
-}finally{db?.close();await browser?.close();await stop();for(const client of rpc.clients)client.terminate();proxy.closeAllConnections();await new Promise(done=>proxy.close(done));await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}
+}catch(error){if(process.env.INBOX_SCREENSHOTS&&page&&!page.isClosed())await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'failure.png'),fullPage:true}).catch(()=>{});throw error;}
+finally{db?.close();await browser?.close();await stop();for(const client of rpc.clients)client.terminate();proxy.closeAllConnections();await new Promise(done=>proxy.close(done));await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}
