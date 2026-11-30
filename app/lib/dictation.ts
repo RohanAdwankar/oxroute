@@ -1,33 +1,107 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-type Recognition = { continuous: boolean; onresult: (event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void; onend: () => void; start(): void; stop(): void };
+type Recognition = { continuous: boolean; interimResults: boolean; lang: string; onstart: () => void; onspeechend: () => void; onerror: (event: { error: string }) => void; onresult: (event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void; onend: () => void; start(): void; abort(): void };
 type Constructor = new () => Recognition;
 
 /** Speech to text through the browser's own recognizer; each finished phrase goes to `onText`. Listening pauses while `hold` is true. */
 export function useDictation(onText: (text: string) => void, hold = false) {
   const [listening, setListening] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const session = useRef<Recognition | null>(null);
+  const enabled = useRef(false);
+  const paused = useRef(hold);
+  paused.current = hold;
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const sink = useRef(onText);
   sink.current = onText;
   const global = typeof window === "undefined" ? {} : (window as unknown as Record<string, Constructor | undefined>);
   const Speech = global.SpeechRecognition ?? global.webkitSpeechRecognition;
 
-  useEffect(() => {
-    if (!listening || hold || !Speech) return;
+  const stop = useCallback(() => {
+    clearTimeout(timer.current);
+    const recognition = session.current;
+    session.current = null;
+    recognition?.abort();
+  }, []);
+  const fail = useCallback((message: string) => {
+    enabled.current = false;
+    stop();
+    setListening(false);
+    setStatus("");
+    setError(message);
+  }, [stop]);
+  const start = useCallback(() => {
+    if (!enabled.current || paused.current || session.current || !Speech) return;
     const recognition = new Speech();
-    let live = true;
+    session.current = recognition;
+    let finalized = false;
+    let silence = false;
+    setStatus("Starting microphone…");
     recognition.continuous = true;
-    recognition.onresult = ({ resultIndex, results }) => {
-      for (let i = resultIndex; i < results.length; i++) if (results[i].isFinal) sink.current(results[i][0].transcript.trim());
+    recognition.interimResults = true;
+    recognition.lang = document.documentElement.lang || navigator.language;
+    timer.current = setTimeout(() => fail("Speech recognition did not start. Check microphone access and try again."), 10000);
+    recognition.onstart = () => {
+      if (session.current !== recognition) return;
+      clearTimeout(timer.current);
+      setStatus("Listening…");
     };
-    // The browser ends a session after a silence; start another while still listening.
-    recognition.onend = () => { if (live) recognition.start(); };
-    recognition.start();
-    return () => { live = false; recognition.stop(); };
-  }, [listening, hold, Speech]);
+    recognition.onspeechend = () => {
+      if (session.current !== recognition) return;
+      clearTimeout(timer.current);
+      timer.current = setTimeout(() => fail("Speech recognition did not return text. Try the microphone again."), 10000);
+    };
+    recognition.onerror = ({ error: code }) => {
+      if (session.current !== recognition) return;
+      if (code === "no-speech") { silence = true; setStatus("No speech detected. Listening…"); return; }
+      const messages: Record<string, string> = {
+        "not-allowed": "Microphone or speech recognition access was denied. Allow access in your browser settings, then retry.",
+        "service-not-allowed": "The browser's speech recognition service is unavailable. Check speech recognition permissions, then retry.",
+        "audio-capture": "No microphone audio is available. Check your input device, then retry.",
+        network: "The browser could not reach its speech recognition service. Check your connection, then retry.",
+      };
+      fail(messages[code] ?? `Speech recognition stopped (${code}). Try the microphone again.`);
+    };
+    recognition.onresult = ({ resultIndex, results }) => {
+      if (session.current !== recognition) return;
+      clearTimeout(timer.current);
+      for (let i = resultIndex; i < results.length; i++) {
+        const text = results[i][0].transcript.trim();
+        if (!text) continue;
+        setStatus(results[i].isFinal ? "Listening…" : text);
+        if (results[i].isFinal) { finalized = true; sink.current(text); }
+      }
+    };
+    recognition.onend = () => {
+      if (session.current !== recognition) return;
+      session.current = null;
+      clearTimeout(timer.current);
+      if (!finalized && !silence) { fail("Speech recognition ended without finalized text. Check microphone and speech recognition access, then retry."); return; }
+      if (enabled.current && !paused.current) timer.current = setTimeout(() => resume.current(), silence ? 1500 : 500);
+    };
+    try { recognition.start(); }
+    catch (cause) { fail(`Speech recognition could not start: ${cause instanceof Error ? cause.message : String(cause)}`); }
+  }, [Speech, fail]);
+  const resume = useRef(start);
+  resume.current = start;
+  const toggle = useCallback((on: boolean) => {
+    enabled.current = on;
+    setListening(on);
+    setError("");
+    if (on) start(); // Keep initial permission/start inside the user's gesture.
+    else { stop(); setStatus(""); }
+  }, [start, stop]);
+  useEffect(() => {
+    if (!listening) return;
+    if (hold) { stop(); setStatus("Speaking…"); }
+    else start();
+  }, [listening, hold, start, stop]);
+  useEffect(() => () => { enabled.current = false; stop(); }, [stop]);
 
-  return { supported: Boolean(Speech), listening, setListening };
+  return { supported: Boolean(Speech), listening, setListening: toggle, status, error };
 }
 
 /** Reads text aloud with the browser's own voice, replacing anything still being spoken. */

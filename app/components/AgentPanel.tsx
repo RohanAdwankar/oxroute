@@ -1112,6 +1112,7 @@ export function AgentPanel({
           onNote={text => setDraft(current => [current, text].filter(Boolean).join("\n\n"))}
         />
         <div className="px-3">{diffs.map((quote, index) => <DiffAttachment key={index} quote={quote} onRemove={() => setDiffs(current => current.filter((_, at) => at !== index))} />)}</div>
+        {(voice.error || voice.status) && <p role={voice.error ? "alert" : "status"} className={`px-3 py-1 text-[12px] break-words ${voice.error ? "text-remove" : "text-mid"}`}>{voice.error || voice.status}</p>}
         <div data-composer-row className="flex items-stretch">
           <input
             ref={picker}
@@ -1136,7 +1137,7 @@ export function AgentPanel({
             }))}
             up
           />
-          {voice.supported && <SplitAction label={voice.listening ? "Stop listening" : "Dictate"} icon="mic" onClick={() => { if (talking) talk(false); else voice.setListening(!voice.listening); }} pressed={voice.listening} menu={[{ label: talking ? "End voice mode" : "Voice mode", icon: "mic", onClick: () => talk(!talking) }]} up from="left" />}
+          {voice.supported && <SplitAction label={voice.error ? "Retry microphone" : voice.listening ? "Stop listening" : "Dictate"} icon="mic" onClick={() => { if (voice.error) voice.setListening(true); else if (talking) talk(false); else voice.setListening(!voice.listening); }} pressed={voice.listening} menu={[{ label: talking ? "End voice mode" : "Voice mode", icon: "mic", onClick: () => talk(!talking) }]} up from="left" />}
           <textarea
             ref={composer}
             value={draft}
