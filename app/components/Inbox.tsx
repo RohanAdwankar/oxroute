@@ -7,6 +7,7 @@ import {attention, type InboxRow} from "../lib/inbox";
 import type { Agent, InboxItem } from "../lib/types";
 import { Icon } from "./Icon";
 import {api} from "../lib/api";
+import {startInboxDrag} from "../lib/inbox-context";
 
 /**
  * The sidebar, and the whole point of the interface.
@@ -185,7 +186,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
   const disabled=busy||pending;
   const actionClass="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-faint hover:text-ink disabled:cursor-default disabled:opacity-30";
   return <div ref={row} data-inbox-item data-inbox-thread={item.group?.key} aria-current={selected||focused} className={["group min-w-0 w-full border-b border-hair border-l-[3px] py-[13px] pr-[18px] pl-[15px]",selected?"border-l-ink bg-wash":focused?"border-l-edge bg-wash/60":"border-l-transparent hover:bg-paper"].join(" ")}>
-    <button type="button" onClick={()=>onSelect(item)} aria-label="Open Inbox item" className="flex min-w-0 w-full cursor-pointer flex-col gap-[5px] text-left">
+    <button type="button" draggable onDragStart={event=>startInboxDrag(event,item)} onClick={()=>onSelect(item)} aria-label="Open Inbox item" title="Open or drag source" className="flex min-w-0 w-full cursor-pointer flex-col gap-[5px] text-left">
       <span className="flex min-w-0 max-w-full items-center gap-[7px]">
         <time dateTime={new Date((item.group?.latestAt??signal.at)*1000).toISOString()} title={new Date((item.group?.latestAt??signal.at)*1000).toLocaleString()} className="shrink-0 tnum text-[9.5px] text-faint">{new Date((item.group?.latestAt??signal.at)*1000).toDateString()===new Date().toDateString()?clock(item.group?.latestAt??signal.at):new Date((item.group?.latestAt??signal.at)*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"})}</time>
         <span className="shrink-0 tnum border border-rule px-[5px] text-[9.5px] text-mid">{signal.source==="outlook-inbox"?"Outlook":signal.source==="slack-inbox"?"Slack":signal.source}</span>

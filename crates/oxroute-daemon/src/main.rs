@@ -759,7 +759,13 @@ struct SayBody {
 struct QuoteReference { agent_id:String, title:String, #[serde(default,skip_serializing_if="Option::is_none")] context_agent_id:Option<String>, #[serde(default,skip_serializing_if="Option::is_none")] review_id:Option<String>, #[serde(default,skip_serializing_if="Option::is_none")] task_id:Option<String>, #[serde(default,skip_serializing_if="Vec::is_empty")] evidence_entry_ids:Vec<i64> }
 
 #[derive(serde::Serialize, Deserialize)]
-struct DiffQuote { #[serde(default,skip_serializing_if="Option::is_none")] reference:Option<QuoteReference>, text: String, path: String, rows: Vec<DiffRow>, #[serde(default,skip_serializing_if="Option::is_none")] decision:Option<oxroute_core::store::DecisionReference> }
+struct DiffQuote { #[serde(default,skip_serializing_if="Option::is_none")] inbox:Option<InboxSource>, #[serde(default,skip_serializing_if="Option::is_none")] reference:Option<QuoteReference>, text: String, path: String, rows: Vec<DiffRow>, #[serde(default,skip_serializing_if="Option::is_none")] decision:Option<oxroute_core::store::DecisionReference> }
+
+#[derive(serde::Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct InboxSource {id:String,revision:i64,context_revision:i64,source:String,label:String,#[serde(default,skip_serializing_if="Option::is_none")] url:Option<String>,members:Vec<InboxSourceMember>}
+#[derive(serde::Serialize,Deserialize)]
+struct InboxSourceMember {id:String,revision:i64}
 
 #[derive(serde::Serialize, Deserialize)]
 struct DiffRow { text: String, old: Option<u32>, next: Option<u32> }
@@ -1975,13 +1981,15 @@ mod tests {
             ]},
             {"path":"template.yaml", "text":"Another quote\n> +{{ value }}", "rows":[
                 {"text":"+{{ value }}", "old":null, "next":8}
-            ]}
+            ]},
+            {"path":"Inbox source","text":"Source revision: 7\nSource message:\nRetain the measured source context.","rows":[{"text":"Retain the measured source context.","old":null,"next":null}],"inbox":{"id":"source-item","revision":7,"contextRevision":9,"source":"slack-inbox","label":"Source context","url":"https://example.test/source","members":[{"id":"source-item","revision":7},{"id":"earlier-item","revision":3}]}}
         ])).unwrap();
-        let text = format!("{}\n\n{}\n\nExplain these changes.", diffs[0].text, diffs[1].text);
+        let text = format!("{}\n\nExplain these changes.", diffs.iter().map(|quote|quote.text.as_str()).collect::<Vec<_>>().join("\n\n"));
         let detail = diff_detail(&text, &diffs).unwrap();
         let stored: Vec<DiffQuote> = serde_json::from_str(detail.strip_prefix("diff-attachments:").unwrap()).unwrap();
         assert_eq!(stored[1].rows[0].text, "+{{ value }}");
         assert_eq!(stored[0].rows[0].old, Some(4));
+        assert_eq!(serde_json::to_value(&stored[2]).unwrap(),serde_json::to_value(&diffs[2]).unwrap(),"Source identities, revisions, group snapshot and visible quote survive storage");
         assert!(diff_detail("Unrelated message", &diffs).is_err());
         assert_eq!(diff_detail("Ordinary message", &[]).unwrap(), "");
         let path = std::env::temp_dir().join(oxroute_core::model::new_id("diff-store"));

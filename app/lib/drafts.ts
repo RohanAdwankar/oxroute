@@ -7,7 +7,8 @@
  */
 const drafts = new Map<string, string>();
 export type QuoteReference = {agentId:string;contextAgentId?:string;title:string;reviewId?:string;taskId?:string;evidenceEntryIds?:number[]};
-export type DiffQuote = { reference?:QuoteReference; decision?:{id:string;revision:string}; text: string; path: string; rows: { text: string; old: number | null; next: number | null }[] };
+export type InboxSource = {id:string;revision:number;contextRevision:number;source:string;label:string;url?:string;members:{id:string;revision:number}[]};
+export type DiffQuote = { inbox?:InboxSource; reference?:QuoteReference; decision?:{id:string;revision:string}; text: string; path: string; rows: { text: string; old: number | null; next: number | null }[] };
 const diffDrafts = new Map<string, DiffQuote[]>();
 const fileDrafts = new Map<string, File[]>();
 export const DRAFT_CHANGED = "oxroute.draftChanged";
