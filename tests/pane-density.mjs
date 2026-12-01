@@ -47,7 +47,10 @@ try {
     for(let value=100;value>scale;value-=10)await page.keyboard.press('Control+-');
     await drag(1);
     assert.ok((await pane('alpha').boundingBox()).width<48,'Wrapped text cannot set the horizontal rail minimum');
-    assert.ok(await pane('alpha').getByRole('button',{name:'Move pane alpha',exact:true}).isVisible());
+    const handle=pane('alpha').getByRole('button',{name:'Move pane alpha',exact:true});
+    assert.ok(await handle.isVisible());
+    const control=await handle.boundingBox(),icon=await handle.locator('svg').boundingBox();
+    assert.ok(icon.x>=control.x&&icon.y>=control.y&&icon.x+icon.width<=control.x+control.width&&icon.y+icon.height<=control.y+control.height,'Handle icon fits its control at every reading scale');
   }
   await page.keyboard.press('Control+0');
   await drag(300);
