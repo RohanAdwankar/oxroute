@@ -74,10 +74,6 @@ impl Hub {
         if let (Some(entry), Some(turn)) = (&entry, live.get(sender)) {
             turn.narrated.lock().unwrap().insert(entry.text.clone());
             if target.is_some() { turn.sent.lock().unwrap().insert(entry.text.clone()); }
-            if update.kind=="completion" {
-                turn.result_delivered.store(true,Ordering::SeqCst);
-                if let Err(error)=self.store.set(&format!("turn-result:{}",turn.artifact_dir.display()),"true") {tracing::error!(%error,"could not retain result delivery marker");}
-            }
         }
         drop(live);
         if let Some(entry) = entry {

@@ -628,6 +628,9 @@ async fn completed_turns_do_not_require_visible_text() {
         let agent=w.hub.store.agents(10).unwrap()[0].clone();
         terminal(&w,&agent.id,"completed",answer).await;
         assert!(settle(||w.hub.store.agent(&agent.id).unwrap().unwrap().status==AgentStatus::Complete).await);
+        terminal(&w,&agent.id,"failed",None).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(w.hub.store.agent(&agent.id).unwrap().unwrap().status,AgentStatus::Complete);
         let replies=w.posts.lock().unwrap().replies.clone();
         assert_eq!(replies.len(),usize::from(answer.is_some_and(|text|!text.is_empty())));
         if let Some(text)=answer.filter(|text|!text.is_empty()) {assert_eq!(replies[0].1,text);}
@@ -695,7 +698,7 @@ async fn a_published_result_survives_a_later_runtime_error() {
     assert_eq!(w.posts.lock().unwrap().replies.len(),1);
     terminal(&w,&focus.id,"failed",None).await;
     assert!(settle(||w.hub.store.agent(&focus.id).unwrap().unwrap().status==AgentStatus::Stalled).await);
-    assert_eq!(w.posts.lock().unwrap().replies.len(),if kind=="completion" {1}else{2},"A delivered completion suppresses an extra generic error; progress cannot hide a genuine failure");
+    assert_eq!(w.posts.lock().unwrap().replies.len(),2,"Independent updates retain their receipt and cannot hide a later genuine request failure");
     assert_eq!(w.hub.call_agent_tool(&focus.id,"publish_focus_update",args).await.unwrap(),receipt);
     }
 }
@@ -721,6 +724,26 @@ async fn recovered_failure_delivery_retains_provenance_and_receipts() {
             assert_eq!(posts.lock().unwrap().replies.len(),usize::from(origin=="user"));
             assert_eq!(hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count(),1);
         }
+    }
+}
+
+#[tokio::test]
+async fn recovery_preserves_an_already_delivered_final_response() {
+    for status in ["completed","failed"] {
+        let base=world(Mode::Ask,false).await;let config=base.hub.config.clone();let store=Store::in_memory().unwrap();
+        let mut agent=base.hub.create_agent(None).unwrap();agent.status=AgentStatus::Complete;agent.session_id="retained-session".into();
+        store.save_agent(&agent).unwrap();let text="The requested result is ready.";
+        store.add_entry(&agent.id,now(),EntryKind::Said,text,"","").unwrap();
+        let active=ActiveTurn {agent_id:agent.id.clone(),session_id:agent.session_id.clone(),turn_id:"retained-turn".into(),artifact_dir:config.artifacts.join("retained-turn"),target:Some(Target::new("slack","D1","existing-thread"))};
+        store.save_active_turn(&active).unwrap();store.set(&format!("turn-final:{}",active.artifact_dir.display()),"true").unwrap();
+        store.set(&format!("turn-origin:{}",active.artifact_dir.display()),"\"user\"").unwrap();
+        let harness=FakeHarness {recovery:Mutex::new(Some(RecoveredTurn {id:active.turn_id.clone(),status:status.into(),items:vec![serde_json::json!({"id":"retained-answer","type":"agentMessage","phase":"final_answer","text":text})]})),..FakeHarness::new(Arc::new(Mutex::new(Calls::default())),true)};
+        let posts=Arc::new(Mutex::new(Posts::default()));posts.lock().unwrap().replies.push(("existing-thread".into(),text.into()));
+        let mut hub=Hub::new(config,store);hub.with_harness(Arc::new(harness));hub.with_source(Arc::new(FakeSource {posts:posts.clone(),next_thread:Mutex::new(0),fail_open:Arc::new(AtomicBool::new(false)),reply_endpoint:None}));
+        hub.start().await.unwrap();assert!(settle(||hub.store.active_turns().unwrap().is_empty()).await);
+        assert_eq!(hub.store.agent(&agent.id).unwrap().unwrap().status,AgentStatus::Complete);
+        assert_eq!(posts.lock().unwrap().replies.len(),1,"Recovery preserves the final without replay or a generic error");
+        assert_eq!(hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Said).count(),1);
     }
 }
 

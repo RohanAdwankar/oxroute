@@ -124,7 +124,7 @@ struct Live {
     quiet: bool,
     automatic_check: AtomicBool,
     final_answer: AtomicBool,
-    result_delivered: AtomicBool,
+    final_delivered: AtomicBool,
     origin: Mutex<TurnOrigin>,
 }
 
@@ -151,7 +151,7 @@ impl Live {
             quiet,
             automatic_check: AtomicBool::new(false),
             final_answer: AtomicBool::new(false),
-            result_delivered: AtomicBool::new(false),
+            final_delivered: AtomicBool::new(false),
             origin: Mutex::new(TurnOrigin::Unattributed),
         }
     }
@@ -600,7 +600,7 @@ impl Hub {
                 false,
             ));
             turn.automatic_check.store(self.store.get(&format!("check-turn:{}", turn.artifact_dir.display())).ok().flatten().is_some(), Ordering::SeqCst);
-            turn.result_delivered.store(self.store.get(&format!("turn-result:{}",turn.artifact_dir.display())).ok().flatten().is_some(),Ordering::SeqCst);
+            turn.final_delivered.store(self.store.get(&format!("turn-final:{}",turn.artifact_dir.display())).ok().flatten().is_some(),Ordering::SeqCst);
             if let Ok(Some(value)) = self.store.get(&format!("turn-origin:{}", turn.artifact_dir.display())) {
                 match serde_json::from_str(&value) {
                     Ok(origin) => *turn.origin.lock().unwrap() = origin,
@@ -2119,7 +2119,7 @@ impl Hub {
             if let Err(error) = self.store.set(&key, &error.to_string()) {
                 tracing::error!(%error,"could not retain turn failure receipt");
             }
-            (*turn.origin.lock().unwrap(), turn.result_delivered.load(Ordering::SeqCst))
+            (*turn.origin.lock().unwrap(), turn.final_delivered.load(Ordering::SeqCst))
         } else { (origin, false) };
         let worker=self.store.task_forks().ok().is_some_and(|forks|forks.iter().any(|(_,_,child)|child==&agent.id));
         if worker {
@@ -2532,13 +2532,14 @@ impl Hub {
         // thing it said. Showing it twice makes the agent look confused, and
         // it is the same answer whether or not an attachment was written
         // down in between.
-        let repeated = turn.narrated.lock().unwrap().contains(&answer);
+        let delivered=turn.final_delivered.load(Ordering::SeqCst);
+        let repeated = delivered || turn.narrated.lock().unwrap().contains(&answer);
         if !repeated && !answer.is_empty() {
             self.record(&agent.id, EntryKind::Said, &answer, "", "");
         }
         self.store.set_agent_status(&agent.id, AgentStatus::Complete, now())?;
 
-        if let Some(target) = target.as_ref().filter(|_| !answer.is_empty() && !turn.sent.lock().unwrap().contains(&answer)) {
+        if let Some(target) = target.as_ref().filter(|_| !delivered && !answer.is_empty() && !turn.sent.lock().unwrap().contains(&answer)) {
             let reply = if target.source == crate::source::slack::SOURCE {
                 reply_with_context(&turn.reply_context.lock().unwrap(), &answer)
             } else {
@@ -2559,8 +2560,8 @@ impl Hub {
             }
         }
         if !answer.is_empty() {
-            turn.result_delivered.store(true,Ordering::SeqCst);
-            if let Err(error)=self.store.set(&format!("turn-result:{}",turn.artifact_dir.display()),"true") {tracing::error!(%error,"could not retain result delivery marker");}
+            turn.final_delivered.store(true,Ordering::SeqCst);
+            if let Err(error)=self.store.set(&format!("turn-final:{}",turn.artifact_dir.display()),"true") {tracing::error!(%error,"could not retain final delivery marker");}
         }
         self.finish_focus_turn(&agent.id, &turn, "completed")?;
         self.emit(Event::TurnFinished {
