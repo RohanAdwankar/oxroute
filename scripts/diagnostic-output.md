@@ -1,11 +1,14 @@
 # Diagnostic Output
 
-Keep HTTP and native responses private before any tool stdout, including inside
-shell wrappers. Inspect the exact nested schema and collection counts first,
-then select needed rows and scalar fields from one decoded representation.
+Capture structured API, native and CLI JSON responses privately before any tool
+stdout, including filtered reads and shell wrappers. Request filters do not bound
+response size or remove sibling collections. Inspect the exact nested schema and
+collection counts first, then select needed rows and scalar fields from one
+decoded representation.
 Selecting a parent map also selects all its descendants. A short sibling text
 block does not bound a structured object. Apply explicit collection and complete
-serialized-byte budgets to the selected output, not a transport token cap.
+serialized-byte budgets before emitting the selected output; terminal output
+caps and presentation truncation operate too late to provide this preflight.
 
 Before preparing a private input replacement, inspect destination existence and
 current contents. Represent an existing-path replacement as one update; never
