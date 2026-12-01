@@ -4,6 +4,15 @@ Keep the raw response private. Inspect bounded schema metadata first, then selec
 needed scalar values from one decoded representation. A short sibling text block
 does not bound a structured object. Use explicit keys and collection limits.
 
+Before preparing a private input replacement, inspect destination existence and
+current contents. Represent an existing-path replacement as one update; never
+submit contradictory or duplicate operations for the same path, such as deleting
+and adding it in one patch. For recurring structured observations, reuse a
+validated private writer that serializes the complete value once with
+`JSON.stringify` and writes it in one operation after that inspection, instead of
+assembling patches or interpolating payloads into shell code. Preserve unrelated
+fields and permissions, and read back the intended value after writing.
+
 Before executing generated orchestration, save the complete program privately and
 syntax-check it without executing reads, projections or emissions. Use the
 intended runtime and module mode, including for native orchestration snippets;
