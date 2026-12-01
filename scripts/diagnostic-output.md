@@ -53,8 +53,11 @@ Initialize it from that source for each execution lifecycle, or positively verif
 a cached callable before reuse. A transient tool store is not durable
 initialization: a missing or non-callable cached value requires loading the same
 maintained function before source reads or emission. Retain raw native results
-privately for later shape-informed selection; verify any transient stored result
-still exists before using it.
+privately for later shape-informed selection. Turn-local tool stores are
+disposable caches, never cross-turn prerequisites. Before dereferencing any
+cached value, verify both its existence and expected shape. Recover required
+state from inspected durable source or a bounded private file when a cache is
+absent or incompatible; do not depend on a previous turn having initialized it.
 
 ```js
 const shape = projectDiagnostic(raw, value => ({
