@@ -181,6 +181,8 @@ try{
    const fields=tool.inputSchema.properties.items.items.properties;
    for(const field of ['nextAction','reason','humanReason','unblocks'])assert.deepEqual([fields[field].minLength,fields[field].maxLength],[1,160],`${scope} exposes ${field} bounds`);
    assert.ok(tool.description.includes(String(fields.nextAction.maxLength))&&tool.description.includes('Unicode'),`${scope} tool discovery explains Unicode character limits`);
+   assert.deepEqual([fields.evidenceEntryIds.minItems,fields.evidenceEntryIds.maxItems],[1,10],`${scope} exposes evidence count bounds`);
+   for(const owner of ['task owner','blocker owner','Focus','review'])assert.ok(fields.evidenceEntryIds.description.includes(owner),`${scope} exposes evidence ownership for ${owner}`);
   assert.ok(coordination(turn)?.includes(`agentId set to your own session ${focus.id}, targetId set to the intended other conversation's verified ID`),`${scope} Focus coordination guidance targets another conversation`);
  }
  assert.ok(turns.some(turn=>turn.threadId!==focusThread&&coordination(turn)?.includes(`targetId set to ${focus.id},`)),'Worker reports retain their supported Focus destination');
