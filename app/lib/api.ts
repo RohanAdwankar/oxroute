@@ -125,6 +125,7 @@ export const api = {
   routeSpawn: (signal: string, model?: string) =>
     post<Snapshot>("/api/route", { signal, action: "spawn", model }),
   clearInbox: (through: number, requestId = crypto.randomUUID()) => call<Snapshot>("/api/inbox/clear", {method:"POST", body:JSON.stringify({through,requestId})}, 2),
+  refreshInbox: () => post<{connectors: Snapshot["inboxConnectors"]}>("/api/inbox/refresh", {}),
   discard: (signal: string) => post<Snapshot>("/api/route", { signal, action: "discard" }),
 
   /// `queued` waits for the running turn instead of stopping it.

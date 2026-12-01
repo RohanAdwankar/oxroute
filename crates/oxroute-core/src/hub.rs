@@ -241,6 +241,7 @@ pub struct Hub {
     live: AsyncMutex<HashMap<String, Arc<Live>>>,
     /// One per agent, so its turns run in order.
     locks: AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    pub(crate) inbox_locks: [AsyncMutex<()>; 2],
     follow_ups: AsyncMutex<HashMap<String, Vec<FollowUp>>>,
     naming: AsyncMutex<HashSet<String>>,
     focus_jobs: AsyncMutex<HashSet<String>>,
@@ -354,6 +355,7 @@ impl Hub {
             sessions: AsyncMutex::new(HashMap::new()),
             live: AsyncMutex::new(HashMap::new()),
             locks: AsyncMutex::new(HashMap::new()),
+            inbox_locks: [AsyncMutex::new(()), AsyncMutex::new(())],
             follow_ups: AsyncMutex::new(HashMap::new()),
             naming: AsyncMutex::new(HashSet::new()),
             focus_jobs: AsyncMutex::new(HashSet::new()),

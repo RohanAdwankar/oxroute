@@ -158,6 +158,39 @@ impl Reader {
     }
 }
 
+fn sources(hub: &Hub) -> [(&'static str, Option<PathBuf>, &'static str); 2] {
+    [
+        (OUTLOOK, hub.config.inbox.outlook_token_file.clone(), "https://graph.microsoft.com/"),
+        (SLACK, hub.config.inbox.slack_token_file.clone(), "https://slack.com/api/"),
+    ]
+}
+
+async fn sync_source(hub: &Arc<Hub>, source: &str, path: PathBuf, base: &str) {
+    let _guard = hub.inbox_locks[usize::from(source == SLACK)].lock().await;
+    let result = async {
+        let reader = Reader::new(base, path)?;
+        if source == OUTLOOK { outlook(hub, &reader).await } else { slack(hub, &reader).await }
+    }.await;
+    let mut status = statuses(hub).into_iter().find(|status| status.source == source).unwrap_or_default();
+    match result {
+        Ok(()) => { status.last_sync = Some(now()); status.error = None; }
+        Err(error) => status.error = Some(error.to_string()),
+    }
+    if let Ok(value) = serde_json::to_string(&status) {
+        if let Err(error) = hub.store.set(&format!("inbox-status:{source}"), &value) {
+            tracing::warn!(%source, %error, "could not save inbox collection status");
+        }
+    }
+    hub.emit(Event::Sync);
+}
+
+pub async fn refresh(hub: &Arc<Hub>) -> Vec<Status> {
+    futures_util::future::join_all(sources(hub).into_iter().map(|(source, path, base)| async move {
+        if let Some(path) = path { sync_source(hub, source, path, base).await; }
+    })).await;
+    statuses(hub)
+}
+
 pub fn start(hub: Arc<Hub>) {
     if let Err(error)=hub.store.slack_arrival_cutoff(hub.config.inbox.slack_arrivals_since) {tracing::error!(%error,"Slack admission initialization failed");}
     if let Some(path)=hub.config.inbox.slack_token_file.clone() {identities::start(hub.clone(),path);}
@@ -195,49 +228,12 @@ pub fn start(hub: Arc<Hub>) {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
-    for (source, path, base) in [
-        (
-            OUTLOOK,
-            hub.config.inbox.outlook_token_file.clone(),
-            "https://graph.microsoft.com/",
-        ),
-        (
-            SLACK,
-            hub.config.inbox.slack_token_file.clone(),
-            "https://slack.com/api/",
-        ),
-    ] {
+    for (source, path, base) in sources(&hub) {
         let Some(path) = path else { continue };
         let hub = hub.clone();
         tokio::spawn(async move {
-            let reader = match Reader::new(base, path) {
-                Ok(reader) => reader,
-                Err(error) => {
-                    tracing::error!(%source,%error,"inbox reader failed");
-                    return;
-                }
-            };
             loop {
-                let result = if source == OUTLOOK {
-                    outlook(&hub, &reader).await
-                } else {
-                    slack(&hub, &reader).await
-                };
-                let mut status = statuses(&hub)
-                    .into_iter()
-                    .find(|s| s.source == source)
-                    .unwrap_or_default();
-                match result {
-                    Ok(()) => {
-                        status.last_sync = Some(now());
-                        status.error = None
-                    }
-                    Err(error) => status.error = Some(error.to_string()),
-                }
-                if let Ok(value) = serde_json::to_string(&status) {
-                    let _ = hub.store.set(&format!("inbox-status:{source}"), &value);
-                }
-                hub.emit(Event::Sync);
+                sync_source(&hub, source, path.clone(), base).await;
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         });
@@ -541,6 +537,58 @@ mod tests {
         (axum::http::StatusCode::OK, Json(value))
     }
     #[tokio::test]
+    async fn refresh_serializes_collection_and_retains_source_state() -> Result<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let scratch = std::env::temp_dir().join(new_id("inbox-refresh"));
+        tokio::fs::create_dir_all(&scratch).await?;
+        let token = scratch.join("token");
+        tokio::fs::write(&token, "fixture").await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/", listener.local_addr()?);
+        let remote = Arc::new(Mutex::new(Remote {base: base.clone(), ..Default::default()}));
+        let current = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().fallback(get({
+            let (remote, current, peak) = (remote.clone(), current.clone(), peak.clone());
+            move |uri: axum::http::Uri| {
+                let (remote, current, peak) = (remote.clone(), current.clone(), peak.clone());
+                async move {
+                    let count = current.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(count, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let result = graph(State(remote), uri).await;
+                    current.fetch_sub(1, Ordering::SeqCst);
+                    result
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = crate::Config::load()?;
+        config.inbox = Config {outlook_token_file: Some(token.clone()), ..Default::default()};
+        config.min_free_bytes = 0;
+        let hub = Hub::new(config, crate::Store::open(scratch.join("state.sqlite3"))?);
+        tokio::join!(sync_source(&hub, OUTLOOK, token.clone(), &base), sync_source(&hub, OUTLOOK, token.clone(), &base));
+        assert_eq!(peak.load(Ordering::SeqCst), 1, "polling and refresh must not race source checkpoints");
+        let before = hub.store.inbox(10)?;
+        assert_eq!(before.len(), 1);
+        assert!(before[0].signal.text.contains("Additional measurements"));
+        let status = statuses(&hub).into_iter().find(|status| status.source == OUTLOOK).unwrap();
+        assert!(status.configured && status.last_sync.is_some() && status.error.is_none());
+        let cursor = hub.store.get("inbox-cursor:outlook-inbox:mailbox")?;
+        tokio::fs::write(&token, "").await?;
+        sync_source(&hub, OUTLOOK, token, &base).await;
+        let failed = statuses(&hub).into_iter().find(|status| status.source == OUTLOOK).unwrap();
+        assert!(failed.error.is_some());
+        assert_eq!(failed.last_sync, status.last_sync);
+        assert_eq!(cursor, hub.store.get("inbox-cursor:outlook-inbox:mailbox")?);
+        assert_eq!(serde_json::to_value(before)?, serde_json::to_value(hub.store.inbox(10)?)?);
+        assert!(hub.store.tasks()?.is_empty() && hub.store.unarchived_agents()?.is_empty());
+        server.abort();
+        tokio::fs::remove_dir_all(scratch).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn identity_metadata_changes_only_display() -> Result<()> {
         let scratch=std::env::temp_dir().join(new_id("identity-display"));tokio::fs::create_dir_all(&scratch).await?;
         let token=scratch.join("token");tokio::fs::write(&token,"fixture").await?;
@@ -667,14 +715,14 @@ mod tests {
             axum::serve(listener, app).await.unwrap();
         });
         let mut config = crate::Config::load()?;
-        config.inbox = Config{slack_arrivals_since:Some(1.0),..Default::default()};
+        config.inbox = Config{slack_arrivals_since:Some(1.0),outlook_token_file:Some(token.clone()),slack_token_file:Some(token.clone()),..Default::default()};
         config.min_free_bytes = 0;
         let database = scratch.join("inbox.sqlite3");
         let hub = Hub::new(config.clone(), crate::Store::open(&database)?);
         hub.set_mode(crate::Mode::Auto)?;
         let reader = Reader::new(&base, token.clone())?;
-        outlook(&hub, &reader).await?;
-        slack(&hub, &reader).await?;
+        tokio::join!(sync_source(&hub, OUTLOOK, token.clone(), &base), sync_source(&hub, SLACK, token.clone(), &base));
+        assert!(statuses(&hub).iter().all(|status| status.last_sync.is_some() && status.error.is_none()));
         let items = hub.store.inbox(10)?;
         assert_eq!(items.len(), 2);
         assert!(items
