@@ -47,6 +47,8 @@ struct FakeHarness {
     /// When set, `start` reports the turn and then goes quiet, so a test can
     /// look at an agent mid-turn.
     hang: bool,
+    start_error: bool,
+    open_error: bool,
     /// When set, the turn writes a file into the directory it was given,
     /// exactly as an agent producing a chart would.
     leave_artifacts: bool,
@@ -76,6 +78,8 @@ impl FakeHarness {
             calls,
             sessions: Mutex::new(0),
             hang,
+            start_error: false,
+            open_error: false,
             leave_artifacts: false,
             narrates: false,
             delay: Duration::ZERO,
@@ -110,6 +114,7 @@ impl Harness for FakeHarness {
     }
 
     async fn open(&self, spec: &SessionSpec) -> Result<String> {
+        anyhow::ensure!(!self.open_error,"runtime session unavailable");
         self.calls.lock().unwrap().opening+=1;
         if !self.open_delay.is_zero() {
             tokio::time::sleep(self.open_delay).await;
@@ -128,6 +133,7 @@ impl Harness for FakeHarness {
             calls.started.push((session.to_string(), inputs));
             calls.start_times.push(std::time::Instant::now());
         }
+        anyhow::ensure!(!self.start_error, "runtime start unavailable");
         let turn = format!("turn-{session}");
         let _ = self.events.send(HarnessEvent::TurnStarted {
             session: session.to_string(),
@@ -397,6 +403,8 @@ struct Harnessed {
     predictions: Vec<String>,
     prediction_delay: Duration,
     hang: bool,
+    start_error: bool,
+    open_error: bool,
     leave_artifacts: bool,
     narrates: bool,
     delay: Duration,
@@ -414,6 +422,8 @@ impl Default for Harnessed {
             predictions: vec![],
             prediction_delay: Duration::ZERO,
             hang: false,
+            start_error: false,
+            open_error: false,
             leave_artifacts: false,
             narrates: false,
             delay: Duration::ZERO,
@@ -524,6 +534,8 @@ async fn build(mode: Mode, options: Harnessed) -> World {
     };
 
     let harness = FakeHarness {
+        start_error: options.start_error,
+        open_error: options.open_error,
         prediction_results: Mutex::new(options.predictions.into()),
         prediction_delay: options.prediction_delay,
         leave_artifacts: options.leave_artifacts,
@@ -596,6 +608,121 @@ async fn settle(check: impl Fn() -> bool) -> bool {
 }
 
 // -- the tests -----------------------------------------------------------
+
+async fn terminal(w: &World, agent: &str, status: &str, answer: Option<&str>) {
+    let session=w.hub.store.agent(agent).unwrap().unwrap().session_id;
+    if let Some(text)=answer {
+        w.harness.send(HarnessEvent::Message { session:session.clone(),text:text.into(),final_answer:true }).unwrap();
+    }
+    w.harness.send(HarnessEvent::TurnFinished { session,status:status.into() }).unwrap();
+    assert!(settle(||w.hub.store.active_turns().unwrap().iter().all(|turn|turn.agent_id!=agent)).await);
+}
+
+#[tokio::test]
+async fn completed_turns_do_not_require_visible_text() {
+    for answer in [None,Some(""),Some("The result is ready.")] {
+        let w=world(Mode::Ask,true).await;w.hub.set_next_action_suggestions(false).unwrap();
+        let owner=w.hub.create_agent(None).unwrap();w.hub.store.bind("slack","D1","direct",&owner.id).unwrap();
+        w.hub.accept(signal("direct","later","Current request")).await.unwrap();
+        assert!(settle(||w.calls.lock().unwrap().started.len()==1).await);
+        let agent=w.hub.store.agents(10).unwrap()[0].clone();
+        terminal(&w,&agent.id,"completed",answer).await;
+        assert!(settle(||w.hub.store.agent(&agent.id).unwrap().unwrap().status==AgentStatus::Complete).await);
+        let replies=w.posts.lock().unwrap().replies.clone();
+        assert_eq!(replies.len(),usize::from(answer.is_some_and(|text|!text.is_empty())));
+        if let Some(text)=answer.filter(|text|!text.is_empty()) {assert_eq!(replies[0].1,text);}
+    }
+}
+
+#[tokio::test]
+async fn direct_turn_failures_have_one_terminal_notice() {
+    for (start_error,open_error) in [(false,false),(true,false),(false,true)] {
+        let w=build(Mode::Ask,Harnessed {hang:true,start_error,open_error,..Default::default()}).await;
+        w.hub.set_next_action_suggestions(false).unwrap();
+        let owner=w.hub.create_agent(None).unwrap();w.hub.store.bind("slack","D1","direct",&owner.id).unwrap();
+        w.hub.accept(signal("direct","later","Current request")).await.unwrap();
+        if !open_error {assert!(settle(||w.calls.lock().unwrap().started.len()==1).await);}
+        let agent=w.hub.store.agents(10).unwrap()[0].clone();
+        if !start_error&&!open_error {terminal(&w,&agent.id,"failed",None).await;}
+        assert!(settle(||w.posts.lock().unwrap().replies.len()==1).await);
+        terminal(&w,&agent.id,"failed",None).await;
+        assert_eq!(w.posts.lock().unwrap().replies.len(),1,"Repeated terminal frames cannot duplicate delivery");
+        assert_eq!(w.hub.store.agent(&agent.id).unwrap().unwrap().status,AgentStatus::Stalled);
+        assert_eq!(w.hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count(),1);
+    }
+}
+
+#[tokio::test]
+async fn background_failures_remain_local_and_empty_completions_stay_quiet() {
+    for trigger in ["event","coordination","automatic"] {
+        for status in ["completed","failed"] {
+            let w=world(Mode::Ask,true).await;w.hub.set_next_action_suggestions(false).unwrap();
+            let agent=w.hub.create_agent(None).unwrap();
+            w.hub.store.bind("slack","D1","existing-thread",&agent.id).unwrap();
+            let mut event=None;let mut task=None;
+            match trigger {
+                "event"=>{let hub=w.hub.clone();let id=agent.id.clone();event=Some(tokio::spawn(async move {hub.wake_once(&id,"condition-receipt","Inspect current state","").await}));},
+                "coordination"=>{let focus=w.hub.ensure_focus_agent().await.unwrap();w.hub.send_focus_message(&focus.id,&agent.id,"Inspect retained evidence",&uuid::Uuid::new_v4().to_string(),false,None).await.unwrap();},
+                _=>{let current=TaskItem {id:"current-task".into(),text:"Retain current work".into(),agent_id:agent.id.clone(),status:TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),position:0.0,images:vec![],created_at:now(),updated_at:now()};w.hub.store.save_task(&current).unwrap();task=Some(current);w.hub.hand_out_open_work().await;},
+            }
+            assert!(settle(||w.starts_for(&agent.id).len()==1).await,"{trigger}");
+            if let Some(mut task)=task {task.status=TaskStatus::Done;w.hub.store.save_task(&task).unwrap();}
+            let notices=w.hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count();
+            terminal(&w,&agent.id,status,Some("")).await;
+            let expected=if status=="completed" {AgentStatus::Complete}else{AgentStatus::Stalled};
+            assert!(settle(||w.hub.store.agent(&agent.id).unwrap().unwrap().status==expected).await);
+            if let Some(event)=event {assert_eq!(event.await.unwrap().is_ok(),status=="completed");}
+            assert!(w.posts.lock().unwrap().replies.is_empty(),"{trigger}/{status} must not impersonate a failed source request");
+            assert_eq!(w.hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count()-notices,usize::from(status=="failed"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_published_result_survives_a_later_runtime_error() {
+    for kind in ["progress","completion"] {
+    let w=world(Mode::Ask,true).await;w.hub.set_next_action_suggestions(false).unwrap();
+    let focus=w.hub.ensure_focus_agent().await.unwrap();
+    w.hub.store.bind("slack","D1","published",&focus.id).unwrap();
+    w.hub.accept(signal("published","published","Review current work")).await.unwrap();
+    assert!(settle(||w.starts_for(&focus.id).len()==1).await);
+    let worker=w.hub.create_agent(None).unwrap();
+    let request=w.hub.store.add_entry(&worker.id,now(),EntryKind::You,"Prepare an artifact","","").unwrap();
+    let evidence=w.hub.store.add_entry(&worker.id,now(),EntryKind::Said,"The artifact is prepared.","","").unwrap();
+    let mut args=serde_json::json!({"requestId":uuid::Uuid::new_v4().to_string(),"kind":kind,"outcomeId":"artifact-ready","sourceAgentId":worker.id,"sourceRequestEntryId":request.id,"sourceContextEntryId":request.id,"revisionEntryId":request.id,"focusCycle":w.hub.store.last_human_entry(&focus.id).unwrap(),"qualification":"prepared","evidenceEntryIds":[evidence.id],"text":"The artifact is prepared."});
+    if kind=="progress" {args.as_object_mut().unwrap().remove("qualification");}
+    let receipt=w.hub.call_agent_tool(&focus.id,"publish_focus_update",args.clone()).await.unwrap();
+    assert_eq!(w.posts.lock().unwrap().replies.len(),1);
+    terminal(&w,&focus.id,"failed",None).await;
+    assert!(settle(||w.hub.store.agent(&focus.id).unwrap().unwrap().status==AgentStatus::Stalled).await);
+    assert_eq!(w.posts.lock().unwrap().replies.len(),if kind=="completion" {1}else{2},"A delivered completion suppresses an extra generic error; progress cannot hide a genuine failure");
+    assert_eq!(w.hub.call_agent_tool(&focus.id,"publish_focus_update",args).await.unwrap(),receipt);
+    }
+}
+
+#[tokio::test]
+async fn recovered_failure_delivery_retains_provenance_and_receipts() {
+    for origin in ["user","event","coordination","automatic"] {
+        let base=world(Mode::Ask,false).await;
+        let mut config=base.hub.config.clone();
+        std::fs::create_dir_all(&config.artifacts).unwrap();
+        config.database=config.artifacts.join("recovery.sqlite3");
+        let mut agent=base.hub.create_agent(None).unwrap();agent.status=AgentStatus::Working;agent.session_id="retained-session".into();
+        let active=ActiveTurn {agent_id:agent.id.clone(),session_id:agent.session_id.clone(),turn_id:"retained-turn".into(),artifact_dir:config.artifacts.join("retained-turn"),target:Some(Target::new("slack","D1","existing-thread"))};
+        let posts=Arc::new(Mutex::new(Posts::default()));
+        for _ in 0..2 {
+            let store=Store::open(&config.database).unwrap();store.save_agent(&agent).unwrap();store.save_active_turn(&active).unwrap();
+            store.set(&format!("turn-origin:{}",active.artifact_dir.display()),&serde_json::to_string(origin).unwrap()).unwrap();
+            let harness=FakeHarness {recovery:Mutex::new(Some(RecoveredTurn {id:active.turn_id.clone(),status:"failed".into(),items:vec![]})),..FakeHarness::new(Arc::new(Mutex::new(Calls::default())),true)};
+            let mut hub=Hub::new(config.clone(),store);hub.with_harness(Arc::new(harness));
+            hub.with_source(Arc::new(FakeSource {posts:posts.clone(),next_thread:Mutex::new(0),fail_open:Arc::new(AtomicBool::new(false)),reply_endpoint:None}));
+            hub.start().await.unwrap();
+            assert!(settle(||hub.store.agent(&agent.id).unwrap().unwrap().status==AgentStatus::Stalled&&hub.store.active_turns().unwrap().is_empty()).await);
+            assert_eq!(posts.lock().unwrap().replies.len(),usize::from(origin=="user"));
+            assert_eq!(hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count(),1);
+        }
+    }
+}
 
 #[tokio::test]
 async fn a_new_thread_starts_an_agent_and_answers_in_place() {

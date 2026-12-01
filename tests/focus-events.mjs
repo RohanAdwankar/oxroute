@@ -178,3 +178,5 @@ try{
 }finally{
  await stop();for(const client of rpc.clients)client.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});
 }
+
+await import('./turn-outcomes.mjs');
