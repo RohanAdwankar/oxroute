@@ -4,6 +4,14 @@ Keep the raw response private. Inspect bounded schema metadata first, then selec
 needed scalar values from one decoded representation. A short sibling text block
 does not bound a structured object. Use explicit keys and collection limits.
 
+Before executing generated orchestration, save the complete program privately and
+syntax-check it without executing reads, projections or emissions. Use the
+intended runtime and module mode, including for native orchestration snippets;
+for V8 JavaScript modules, `node --check --input-type=module < PRIVATE_JS` checks
+syntax without running the program. Separately verify host API availability.
+Check the complete assembled program again after edits, rather than only its
+fragments. Prefer straightforward statements and reuse validated scaffolding.
+
 Import `projectDiagnostic` from `scripts/project-diagnostic.mjs` in Node. In a
 restricted orchestration runtime, load its self-contained function body from that
 maintained source into the caller; it requires no Node or browser globals.
