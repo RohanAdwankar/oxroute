@@ -762,15 +762,29 @@ impl Hub {
 
     async fn on_harness_event(&self, event: HarnessEvent) {
         if let HarnessEvent::Down { message } = &event {
-            // The process holding every Codex thread has gone. Fail what was
-            // running rather than leaving turns waiting on a dead pipe.
-            let live: Vec<Arc<Live>> = self.live.lock().await.values().cloned().collect();
-            for turn in live {
-                turn.finish("systemError".into());
+            tracing::warn!(%message, "Codex transport disconnected; reconciling active turns");
+            let live: Vec<_> = self.live.lock().await.iter().map(|(id, turn)| (id.clone(), turn.clone())).collect();
+            for (id, turn) in live {
+                let Some(agent) = self.store.agent(&id).ok().flatten() else { continue };
+                if agent.backend != Backend::Codex || turn.done() { continue; }
+                let recovered = async {
+                    let spec = SessionSpec {
+                        model: agent.model.clone(), cwd: agent.cwd.clone(),
+                        resume: Some(turn.session.clone()), ephemeral: false,
+                        native_tools: Some(self.native_tools(&id)?),
+                    };
+                    let snapshot = self.harness(agent.backend).recover(&turn.session, &spec).await?
+                        .context("active Codex turn was not retained")?;
+                    anyhow::ensure!(turn.turn_id().as_deref() == Some(snapshot.id.as_str()), "retained Codex turn identity changed");
+                    Self::hydrate(&turn, &snapshot.items);
+                    if snapshot.status != "inProgress" { turn.finish(snapshot.status); }
+                    Ok::<_, anyhow::Error>(())
+                }.await;
+                if let Err(error) = recovered {
+                    tracing::warn!(agent = id, %error, "could not recover disconnected Codex turn");
+                    turn.finish("systemError".into());
+                }
             }
-            self.emit(Event::Notice {
-                text: format!("harness down: {message}"),
-            });
             return;
         }
 

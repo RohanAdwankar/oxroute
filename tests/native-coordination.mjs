@@ -13,7 +13,7 @@ const pause=ms=>new Promise(done=>setTimeout(done,ms));
 const until=async(check,label)=>{for(let n=0;n<200;n++){if(await check())return;await pause(50);}assert.fail(label);};
 const transport=createServer(),rpc=new WebSocketServer({server:transport}),rpcPort=await listen(transport);
 const opened=[];
-let serial=0,focusThread='',rejectFocus=false,rejected=0,interrupts=0;
+let serial=0,focusThread='',rejectFocus=false,rejected=0,interrupts=0,resumes=0;
 const turns=[],sessions=new Map();
 const send=(socket,method,params)=>{if(socket.readyState===1)socket.send(JSON.stringify({method,params}));};
 const finish=(threadId,status='completed',notify=true)=>{
@@ -26,6 +26,7 @@ rpc.on('connection',socket=>socket.on('message',raw=>{
  let result={};
  if(method==='thread/start'){result={thread:{id:`session-${++serial}`}};opened.push({thread:result.thread.id,...params});}
  if(method==='thread/resume'){
+  resumes++;
   const saved=sessions.get(params.threadId);if(saved)saved.socket=socket;
   result={thread:{id:params.threadId,turns:saved?[saved.turn]:[]}};
  }
@@ -48,10 +49,10 @@ const api=async(path,body,method='POST')=>{const r=await fetch(base+path,body===
 const healthy=()=>until(async()=>{try{return(await fetch(base+'/api/health')).ok;}catch{return false;}},'Daemon did not start');
 const focusTurns=()=>turns.filter(turn=>turn.threadId===focusThread);
 const worker=async()=>{
- const agent=await api('/api/agents',{}),count=turns.length;
+ const agent=await api('/api/agents',{});
  await api('/api/say',{agent:agent.id,text:'Inspect authorized local evidence'});
- await until(()=>turns.length>count,'Worker did not start');
- return {agent,thread:turns.at(-1).threadId};
+ await until(async()=>{const current=(await api('/api/agents/'+agent.id)).agent;return current.sessionId&&sessions.has(current.sessionId);},'Worker session did not start');
+ return {agent,thread:(await api('/api/agents/'+agent.id)).agent.sessionId};
 };
 
 try {
@@ -130,5 +131,33 @@ try {
  assert.equal((await api(`/api/agents/${named.id}`)).agent.name,'Preferred artifact title');
  await stop();daemon=start();await healthy();await focusSend();
  assert.equal((await api(`/api/agents/${named.id}`)).agent.name,'Preferred artifact title','Persisted request identity prevents stale naming after restart');
- console.log('Native runtime registration, authenticated MCP reads/send receipts, bounds, policy, provenance, retries, restart and UI details passed.');
+ const active=await worker(),completed=await worker(),started=turns.length,previousResumes=resumes;
+ for(const value of [active,completed]){
+  send(sessions.get(value.thread).socket,'turn/started',{threadId:value.thread,turn:sessions.get(value.thread).turn});
+  send(sessions.get(value.thread).socket,'item/completed',{threadId:value.thread,item:{id:'recovery-readiness',type:'commandExecution',command:'fixture inspection',aggregatedOutput:'ready',exitCode:0,status:'completed'}});
+  await until(async()=>(await api('/api/agents/'+value.agent.id)).timeline.some(entry=>entry.kind==='worked'&&entry.detail?.includes('fixture inspection')),'Turn activity was not persisted before disconnect');
+ }
+ finish(completed.thread,'completed',false);
+ for(const socket of rpc.clients)socket.terminate();
+ await until(()=>resumes>=previousResumes+3,'Disconnected sessions were not reattached');
+
+ await until(async()=>(await api('/api/agents/'+completed.agent.id)).agent.status==='complete','Missed completion was not recovered');
+ assert.equal((await api('/api/agents/'+active.agent.id)).agent.status,'working','A disconnected running turn remains active');
+ assert.equal(turns.length,started,'Recovery never replays turn/start');
+ finish(active.thread);
+ await until(async()=>(await api('/api/agents/'+active.agent.id)).agent.status==='complete','Reattached turn did not deliver its later completion');
+ for(const agent of [active.agent,completed.agent]){
+  const timeline=(await api('/api/agents/'+agent.id)).timeline;
+  assert.equal(timeline.filter(entry=>entry.kind==='said'&&entry.text==='Local investigation result.').length,1,'Recovered result is delivered once');
+  assert.equal(timeline.filter(entry=>entry.text?.includes('That request could not be completed.')).length,0,'Successful recovery does not emit a failure');
+ }
+ const missing=await worker();
+ send(sessions.get(missing.thread).socket,'turn/started',{threadId:missing.thread,turn:sessions.get(missing.thread).turn});
+ send(sessions.get(missing.thread).socket,'item/completed',{threadId:missing.thread,item:{id:'missing-readiness',type:'commandExecution',command:'fixture inspection',aggregatedOutput:'ready',exitCode:0,status:'completed'}});
+ await until(async()=>(await api('/api/agents/'+missing.agent.id)).timeline.some(entry=>entry.kind==='worked'),'Missing-session turn was not ready');
+ const beforeMissing=turns.length; sessions.delete(missing.thread);
+ for(const socket of rpc.clients)socket.terminate();
+ await until(async()=>(await api('/api/agents/'+missing.agent.id)).agent.status==='stalled','A genuinely missing turn must report failure');
+ assert.equal(turns.length,beforeMissing,'Missing history never replays a mutation');
+ console.log('Native coordination and real socket-disconnect recovery passed without replaying turns; genuinely missing turns still fail.');
 } finally {await stop();for(const socket of rpc.clients)socket.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}

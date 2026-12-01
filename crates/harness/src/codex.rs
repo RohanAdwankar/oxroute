@@ -7,9 +7,8 @@
 //! Threads are the sessions; every agent oxroute runs on Codex is one Codex
 //! thread, and the process holds all of them at once.
 //!
-//! The process is supervised lazily. If it exits, every in-flight request
-//! fails at once with the reason, a `Down` event goes out so the hub can
-//! stall what it thought was running, and the next call starts a fresh one.
+//! A lost connection fails pending requests without replaying mutations. The
+//! hub reconciles active turns with the durable server through a new connection.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -90,11 +89,20 @@ struct Connection {
     private_text: Mutex<HashMap<String, String>>,
 }
 
+#[derive(Debug)]
+struct ConnectionError(String);
+
+impl std::fmt::Display for ConnectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+
+impl std::error::Error for ConnectionError {}
+
 impl Connection {
-    fn fail(&self, reason: &str) -> bool {
+    fn fail(&self, reason: &str) {
         let mut failure = self.failure.lock().unwrap();
         if failure.is_some() {
-            return false;
+            return;
         }
         *failure = Some(reason.to_string());
         drop(failure);
@@ -106,7 +114,6 @@ impl Connection {
         for tx in private {
             let _ = tx.send(Err(reason.to_string()));
         }
-        true
     }
 
     fn failed(&self) -> Option<String> {
@@ -171,18 +178,16 @@ impl CodexHarness {
         let reader = connection.clone();
         let events = self.events.clone();
         tokio::spawn(async move {
+            let mut reason = "Codex app-server connection closed".to_string();
             while let Some(message) = lines.recv().await {
-                dispatch(&reader, &events, message);
+                match message {
+                    Ok(message) => dispatch(&reader, &events, message),
+                    Err(error) => { reason = error; break; }
+                }
             }
-            if reader.fail("the Codex app-server exited") {
-                let _ = events.send(HarnessEvent::Down {
-                    message: "the Codex app-server exited".into(),
-                });
-            }
+            reader.fail(&reason);
+            let _ = events.send(HarnessEvent::Down { message: reason });
         });
-
-        *slot = Some(connection.clone());
-        drop(slot);
 
         connection
             .request(
@@ -196,6 +201,7 @@ impl CodexHarness {
             .await
             .context("initializing the Codex app-server")?;
         connection.notify("initialized", json!({}))?;
+        *slot = Some(connection.clone());
         Ok(connection)
     }
 
@@ -267,7 +273,7 @@ impl CodexHarness {
 impl Connection {
     async fn request(&self, method: &str, params: Value, within: Duration) -> Result<Value> {
         if let Some(reason) = self.failed() {
-            anyhow::bail!("{reason}");
+            return Err(ConnectionError(reason).into());
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
@@ -280,7 +286,7 @@ impl Connection {
         if let Err(error) = sent {
             self.pending.lock().unwrap().remove(&id);
             self.fail(&error.to_string());
-            return Err(error);
+            return Err(ConnectionError(error.to_string()).into());
         }
 
         let reply = match tokio::time::timeout(within, rx).await {
@@ -292,6 +298,7 @@ impl Connection {
             Ok(Ok(value)) => value,
         };
         if let Some(error) = reply.get("error") {
+            if let Some(reason) = self.failed() { return Err(ConnectionError(reason).into()); }
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
@@ -496,6 +503,7 @@ impl Harness for CodexHarness {
             // pruned out from under us, and a new one still answers the user.
             match self.request("thread/resume", params.clone()).await {
                 Ok(_) => return Ok(existing.to_string()),
+                Err(error) if error.downcast_ref::<ConnectionError>().is_some() => return Err(error),
                 Err(error) => {
                     tracing::warn!(session = existing, %error, "resume failed; starting fresh");
                 }
@@ -993,6 +1001,35 @@ fn content_text(content: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn disconnected_resume_does_not_create_a_replacement_thread() {
+        use super::*;
+        use futures_util::{SinkExt, StreamExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(message)) = socket.next().await {
+                let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+                if request["method"] == "thread/resume" {
+                    socket.close(None).await.unwrap();
+                    break;
+                }
+                assert_ne!(request["method"], "thread/start");
+                if let Some(id) = request.get("id") {
+                    socket.send(tokio_tungstenite::tungstenite::Message::Text(json!({"id":id,"result":{}}).to_string())).await.unwrap();
+                }
+            }
+            assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err());
+        });
+        let harness = CodexHarness::new(CodexConfig {binary:"codex".into(),url,default_cwd:"/work".into(),effort:"medium".into(),title_model:None});
+        let spec = SessionSpec {model:"fixture".into(),cwd:"/work".into(),resume:Some("retained-thread".into()),ephemeral:false,native_tools:None};
+        let error = harness.open(&spec).await.unwrap_err();
+        assert!(error.downcast_ref::<ConnectionError>().is_some(), "{error}");
+        server.await.unwrap();
+    }
+
     #[test]
     fn native_tools_extend_runtime_configuration() {
         let harness=super::CodexHarness::new(super::CodexConfig {binary:"codex".into(),url:"ws://127.0.0.1:1".into(),default_cwd:"/work".into(),effort:"medium".into(),title_model:Some("fixture".into())});

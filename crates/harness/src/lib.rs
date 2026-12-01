@@ -91,7 +91,7 @@ pub enum HarnessEvent {
     Named { session: String, name: String },
     /// This session is wedged. Distinct from a turn that merely failed.
     SessionError { session: String, message: String },
-    /// The harness process itself went away; every session on it is suspect.
+    /// The Codex transport disconnected. Reconcile durable turns before failing them.
     Down { message: String },
 }
 
