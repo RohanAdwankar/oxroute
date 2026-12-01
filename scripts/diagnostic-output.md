@@ -5,6 +5,9 @@ stdout, including filtered reads and shell wrappers. Request filters do not boun
 response size or remove sibling collections. Inspect the exact nested schema and
 collection counts first, then select needed rows and scalar fields from one
 decoded representation.
+Shape probes obey the same budgets. Dynamic object keys are record data rather
+than fixed schema fields: use map counts and select only relevant bounded keys
+when needed, checking cardinality and total serialized bytes before emission.
 Selecting a parent map also selects all its descendants. A short sibling text
 block does not bound a structured object. Apply explicit collection and complete
 serialized-byte budgets before emitting the selected output. Bound each selected
