@@ -4,11 +4,16 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 const base=process.env.TEST_URL||'http://127.0.0.1:3962',version=(await(await fetch(base+'/api/version')).json()).version;
 const agent={id:'math-source',name:'Equation context',backend:'codex',model:'gpt-6.2-sol',status:'complete',updatedAt:1};
+const currency='Budget $4.75 hosting + $9.20 equipment + $2 support.';
 const source=String.raw`Before inline \(a^2+b^2=c^2\) and $x_1$ after.
 
 \[
 \frac{\sum_{k=1}^{n} k^2}{n}=\frac{(n+1)(2n+1)}{6}
 \]
+
+${currency}
+
+A $7 budget preserves $q^2$ inline.
 
 Preserve **formatted prose**, [source](https://example.test/) and literal code:
 
@@ -42,11 +47,13 @@ try{
  });
  await page.goto(base+'/?agent='+agent.id);
  const rendered=page.locator('[data-entry="1"]');await rendered.locator('mjx-container').first().waitFor();
- assert.equal(await rendered.locator('mjx-container').count(),4);
+ assert.equal(await rendered.locator('mjx-container').count(),5);
  assert.ok((await rendered.locator('p').first().boundingBox()).height<60,'Inline equations stay in the prose line flow');
  assert.ok((await rendered.locator('pre').nth(0).innerText()).includes('\\[literal\\]'));
  assert.ok((await rendered.locator('pre').nth(1).innerText()).includes('x + literal'));
  assert.ok((await rendered.innerText()).includes('$literal$'));
+ assert.ok((await rendered.innerText()).includes(currency),'Currency amounts and prose retain literal dollars and spaces');
+ assert.ok((await rendered.innerText()).includes('A $7 budget preserves'),'Currency remains literal alongside genuine math');
  assert.equal(await rendered.locator('strong').innerText(),'formatted prose');
  assert.equal(await rendered.getByRole('link',{name:'source',exact:true}).getAttribute('href'),'https://example.test/');
  const cdp=await page.context().newCDPSession(page);

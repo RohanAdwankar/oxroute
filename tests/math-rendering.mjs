@@ -18,6 +18,21 @@ Literal \$7, unmatched $ and `+'`$code$ \\(literal\\)`'+String.raw`.
     $indented$
 
 [Literal $link$](https://example.test/)`;
+for(const text of [
+ 'Budget $4.75 hosting + $9.20 equipment + $2 support.',
+ 'Prices $18, $27 and $36.',
+ 'Range $8-$14; daily $2/day +$6 reserve.',
+]){
+ const pieces=mathParts(text);assert.equal(pieces.map(part=>part.text).join(''),text);
+ assert.equal(pieces.filter(part=>part.math!==undefined).length,0,'Ordinary amounts retain literal currency');
+}
+for(const text of [
+ 'Budget $7 for $x^2$ and $12 for \\(y+1\\).',
+ 'Budget $7 hosting then $2x+1$ and $12 support.',
+]){
+ assert.equal(mathParts(text).filter(part=>part.math!==undefined).length,text.includes('y+1')?2:1,'Currency does not consume a later math opener');
+}
+for(const expression of ['$2+3$','$2 x$','$2 x $','$ 2 + 3 $','$2xy$3','$2 cost$3','$2 cost $now',String.raw`$2 \mathrm{cost} $`,String.raw`$2 \mathrm{cost} $3`])assert.equal(mathParts(expression).filter(part=>part.math!==undefined).length,1,'Numeric inline math remains supported');
 const parts=mathParts(source);
 assert.equal(parts.map(part=>part.text).join(''),source,'Source partitions round-trip without edits');
 assert.equal(parts.filter(part=>part.math!==undefined).length,4,'Only delimited prose math is selected');
@@ -30,6 +45,10 @@ try{
  assert.equal(rendered.map(part=>part.text).join(''),source);assert.equal(rendered.filter(part=>part.file).length,4);
  for(const part of rendered.filter(candidate=>candidate.file)){const png=await readFile(part.file);assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a');}
  if(process.env.MATH_EVIDENCE)await writeFile(resolve(process.env.MATH_EVIDENCE),await readFile(rendered.find(part=>part.file).file));
+ const mixed='Budget $8 hosting + $13 equipment, retaining $z^2$ inline.';
+ const currency=spawnSync(process.execPath,[renderer],{input:JSON.stringify({text:mixed,directory}),encoding:'utf8'});
+ assert.equal(currency.status,0,currency.stderr);const monetary=JSON.parse(currency.stdout);
+ assert.equal(monetary.map(part=>part.text).join(''),mixed);assert.equal(monetary.filter(part=>part.file).length,1,'PNG conversion renders only genuine math beside currency');
  const invalid=spawnSync(process.execPath,[renderer],{input:JSON.stringify({text:String.raw`Retain \[\frac{\] source`,directory}),encoding:'utf8'});
  assert.equal(invalid.status,0);assert.equal(JSON.parse(invalid.stdout).map(part=>part.text).join(''),String.raw`Retain \[\frac{\] source`);
  console.log('Shared math parsing, source round-trip, code/literal preservation, deterministic PNG generation and malformed-source retention pass.');

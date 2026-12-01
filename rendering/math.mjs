@@ -4,7 +4,7 @@ import {FindTeX} from 'mathjax-full/js/input/tex/FindTeX.js';
 const finder=new FindTeX({inlineMath:[['$','$'],['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']],processEscapes:true,processRefs:false});
 export const texOptions={packages:['base','ams','newcommand','noundefined']};
 
-export function mathParts(source){
+export function mathParts(source,escapeCurrency=false){
  const literals=[];
  const visit=node=>{
   if(['code','inlineCode','html','link','image','definition'].includes(node.type))literals.push([node.position.start.offset,node.position.end.offset]);
@@ -15,12 +15,22 @@ export function mathParts(source){
  const plain=text=>{if(!text)return;const last=parts.at(-1);if(last&&last.math===undefined)last.text+=text;else parts.push({text});};
  const scan=text=>{
   let offset=0;
-  for(const item of finder.findMath([text])){
-   if(item.display===null)continue;
-   plain(text.slice(offset,item.start.n));
-   parts.push({text:text.slice(item.start.n,item.end.n),math:item.math,display:item.display});offset=item.end.n;
+  while(offset<text.length){
+   const base=offset;let retry=false;
+   for(const item of finder.findMath([text.slice(base)])){
+    if(item.display===null)continue;
+    const start=base+item.start.n,end=base+item.end.n,after=text[end]??"",body=item.math;
+    const amount=!item.display&&text[start]==='$'&&/^[+−-]?(?:\d|\.\d)/.test(body)&&!body.includes('\\');
+    const currency=amount&&((/\d/.test(after)&&(/\s$/.test(body)||/[+*/,:−-]$/.test(body)))||(/\S/.test(after)&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&text.indexOf('$',end+1)!==-1));
+    if(currency){
+     // Reconsider the next delimiter so a later formula remains independent.
+     plain(text.slice(offset,start)+(escapeCurrency?'\\$':'$'));offset=start+1;retry=true;break;
+    }
+    plain(text.slice(offset,start));
+    parts.push({text:text.slice(start,end),math:body,display:item.display});offset=end;
+   }
+   if(!retry){plain(text.slice(offset));break;}
   }
-  plain(text.slice(offset));
  };
  let offset=0;
  for(const [start,end] of literals){scan(source.slice(offset,start));plain(source.slice(start,end));offset=end;}
@@ -28,4 +38,4 @@ export function mathParts(source){
  return parts;
 }
 
-export const normalizeMath=source=>mathParts(source).map(part=>part.math===undefined?part.text:part.display?'\n$$\n'+part.math+'\n$$\n':'$'+part.math+'$').join('');
+export const normalizeMath=source=>mathParts(source,true).map(part=>part.math===undefined?part.text:part.display?'\n$$\n'+part.math+'\n$$\n':'$'+part.math+'$').join('');
