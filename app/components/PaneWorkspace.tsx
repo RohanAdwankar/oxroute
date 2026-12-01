@@ -93,7 +93,10 @@ export function PaneWorkspace({ workspace, ids, revision, keyboard, onActivate, 
   useEffect(() => { if (tree && readPanes(workspace)) writePanes(workspace, tree); }, [tree, workspace]);
   const save = (next: PaneLayout) => { setTree(next); writePanes(workspace, next); onCustomize(); };
   const minimumSize = (node: PaneLayout, axis: "row" | "column"): number => {
-    if (typeof node === "string") return root.current!.querySelector(`[data-agent-pane="${node}"] [data-pane-header]`)!.getBoundingClientRect().height;
+    if (typeof node === "string") {
+      const header=root.current!.querySelector<HTMLElement>(`[data-agent-pane="${node}"] [data-pane-header]`)!;
+      return axis === "column" ? header.getBoundingClientRect().height : header.querySelector("[data-pane-handle]")!.getBoundingClientRect().width;
+    }
     const first = minimumSize(node.first, axis), second = minimumSize(node.second, axis);
     return node.axis === axis ? first + second : Math.max(first, second);
   };
@@ -129,7 +132,7 @@ export function PaneWorkspace({ workspace, ids, revision, keyboard, onActivate, 
         else onDock(event, node, over.edge);
         setDrag(null); setOver(null);
       }}>
-      {children(node, ids.indexOf(node), <button data-pane-handle draggable aria-label={`Move pane ${node}`} title="Drag to an edge of another pane" className="cursor-grab text-faint"
+      {children(node, ids.indexOf(node), <button data-pane-handle draggable aria-label={`Move pane ${node}`} title="Drag to an edge of another pane" className="h-[var(--cell)] w-[var(--cell)] shrink-0 cursor-grab text-faint"
         onContextMenu={event => { event.preventDefault(); setMenu({ id: node, x: Math.max(0, Math.min(event.clientX, window.innerWidth - 280)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 360)) }); }}
         onDragStart={event => { event.dataTransfer.setData("application/x-oxroute-pane", node); onDragStart(event, node); setDrag(node); }}
         onDragEnd={event => { onDragEnd(event); setDrag(null); setOver(null); }}>⋮</button>)}

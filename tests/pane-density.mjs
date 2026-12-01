@@ -41,6 +41,15 @@ try {
   assert.equal(await pane('alpha').locator('[data-pane-title]').isVisible(), false);
   assert.equal(await pane('alpha').locator('[data-composer]').isVisible(), false);
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
+  for(const scale of [50,200,400,500]) {
+    await drag(300);await page.keyboard.press('Control+0');
+    for(let value=100;value<scale;value+=10)await page.keyboard.press('Control+=');
+    for(let value=100;value>scale;value-=10)await page.keyboard.press('Control+-');
+    await drag(1);
+    assert.ok((await pane('alpha').boundingBox()).width<48,'Wrapped text cannot set the horizontal rail minimum');
+    assert.ok(await pane('alpha').getByRole('button',{name:'Move pane alpha',exact:true}).isVisible());
+  }
+  await page.keyboard.press('Control+0');
   await drag(300);
   assert.ok(await pane('alpha').locator('[data-pane-title]').isVisible());
   assert.equal(await pane('alpha').locator('[data-composer]').inputValue(), 'Preserve this draft.');
