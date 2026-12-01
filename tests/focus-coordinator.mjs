@@ -92,7 +92,7 @@ try{
  assert.equal(reports.length,1,'Coordination retries retain one visible entry');assert.equal(reports[0].origin,worker.id);
  const reportRow=page.locator(`[data-entry="${reports[0].id}"]`);await reportRow.getByText('Internal update',{exact:true}).waitFor();
  assert.ok(!(await reportRow.getAttribute('class')).includes('bg-mine'),'Agent reports never use human styling');
- assert.equal(await reportRow.evaluate(node=>node.tagName),'DETAILS','Only Focus coordination uses a disclosure');
+ assert.equal(await reportRow.evaluate(node=>node.tagName),'DETAILS','Structured coordination uses a disclosure');
  assert.equal(await reportRow.getAttribute('open'),null);
  assert.equal(await reportRow.getByText(report.text,{exact:true}).isVisible(),false);
  if(process.env.COORDINATION_SCREENSHOT)await page.screenshot({path:process.env.COORDINATION_SCREENSHOT.replace('.png','-collapsed.png')});
@@ -124,8 +124,12 @@ try{
  await page.locator(`[data-agent-pane="${worker.id}"]`).first().waitFor();
  const ordinaryReport=(await api(`/api/agents/${worker.id}`)).timeline.find(entry=>entry.kind==='coordination'&&entry.requestId===requestId);
  const ordinaryRow=page.locator(`[data-entry="${ordinaryReport.id}"]`);
+ await ordinaryRow.locator('summary').waitFor();
+ assert.equal(await ordinaryRow.evaluate(node=>node.tagName),'DETAILS','Worker coordination shares the collapsed disclosure');
+ assert.equal(await ordinaryRow.getAttribute('open'),null);
+ assert.equal(await ordinaryRow.getByText('Check the existing validation evidence without changing approval state.',{exact:true}).isVisible(),false);
+ await ordinaryRow.locator('summary').focus();await page.keyboard.press('Space');
  await ordinaryRow.getByText('Check the existing validation evidence without changing approval state.',{exact:true}).waitFor();
- assert.notEqual(await ordinaryRow.evaluate(node=>node.tagName),'DETAILS','Other conversation coordination stays expanded');
  assert.equal(await ordinaryRow.getByRole('button',{name:'Open Focus',exact:true}).innerText(),'Focus','Existing titles identify senders without extra metadata');
  await api('/api/rename',{agent:focusId,name:'Runtime validation'});
  await until(async()=>await ordinaryRow.getByRole('button',{name:'Open Runtime validation',exact:true}).count()===1);

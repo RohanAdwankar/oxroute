@@ -149,7 +149,6 @@ function minute(at: number) {
  * in both places.
  */
 export function AgentPanel({
-  quietCoordination = false,
   view,
   onEarlier,
   can,
@@ -187,7 +186,6 @@ export function AgentPanel({
   quoteThreads,
   onThreadsChanged,
 }: {
-  quietCoordination?: boolean;
   view: AgentView;
   onEarlier: () => Promise<void>;
   /** The card's latest message while the full history arrives. */
@@ -464,7 +462,7 @@ export function AgentPanel({
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, []);
 
-  const renderNotice = useCallback((entry: Entry) => <Message quietCoordination={quietCoordination} entry={entry} focused={entry.id === highlightedEntry} asked={asked} onJump={jumpTo} onOpenAgent={openAgent} />, [quietCoordination, highlightedEntry, asked, jumpTo, openAgent]);
+  const renderNotice = useCallback((entry: Entry) => <Message entry={entry} focused={entry.id === highlightedEntry} asked={asked} onJump={jumpTo} onOpenAgent={openAgent} />, [highlightedEntry, asked, jumpTo, openAgent]);
 
   const tail = view.timeline.at(-1);
   const tailRevision = `${tail?.id ?? ""}:${tail?.text ?? ""}:${tail?.detail ?? ""}:${tail?.output ?? ""}`;
@@ -721,14 +719,13 @@ export function AgentPanel({
                 <QuoteLinks.Provider key={entry.id} value={quoteLinkValues.get(entry.id) ?? null}><Message
                   key={entry.id}
                   entry={entry}
-                  quietCoordination={quietCoordination}
                   focused={entry.id === (focusEntry ?? highlightedEntry)}
                   asked={asked}
                   onJump={jumpTo}
                   onOpenAgent={openAgent}
                 /></QuoteLinks.Provider>
               );
-            }), [items,verbose,renderNotice,focusEntry,highlightedEntry,asked,jumpTo,openAgent,quoteLinkValues,quietCoordination]);
+            }), [items,verbose,renderNotice,focusEntry,highlightedEntry,asked,jumpTo,openAgent,quoteLinkValues]);
 
   return (
     <FileReviewProvider agent={agent.id}><ReviewLinks.Provider value={reviewLinks}>
@@ -1356,14 +1353,12 @@ function CoordinationSource({origin, onOpen}: {origin: string; onOpen: (id: stri
 /// in. The entry objects are stable between renders, so memo holds.
 const Message = memo(function Message({
   entry,
-  quietCoordination = false,
   focused,
   asked,
   onJump,
   onOpenAgent,
 }: {
   entry: Entry;
-  quietCoordination?: boolean;
   focused: boolean;
   /// The ids of every question asked, so a question can point at its
   /// neighbours.
@@ -1377,7 +1372,7 @@ const Message = memo(function Message({
   // Keep that ID for navigation instead of repeating it as visible text.
   const workerSuffix = ` to ${entry.detail}`;
   const delegated = isDelegation(entry);
-  const fold = quietCoordination && entry.kind === "coordination";
+  const fold = entry.kind === "coordination";
   const content = (
         <div
           key={entry.id}
@@ -1452,10 +1447,10 @@ const Message = memo(function Message({
           )}
         </div>
       );
-  return fold ? <details data-entry={entry.id} data-internal-update className={`border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
-    <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 text-[10.5px] text-faint marker:content-none">
+  return fold ? <details data-entry={entry.id} data-internal-update className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
+    <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 text-[10.5px] text-faint marker:content-none hover:text-mid">
       <span data-message-time className="tnum mr-1 w-[34px] shrink-0 text-mid">{minute(entry.at)}</span>
-      <span aria-hidden="true">›</span><span>Internal update</span>
+      <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>Internal update</span>
       {entry.origin && <CoordinationSource origin={entry.origin} onOpen={onOpenAgent} />}
     </summary>
     <div className="min-w-0 pl-[46px]">{content}</div>
