@@ -20,6 +20,14 @@ pub struct FocusUpdate {
     #[serde(default)] pub task_id: Option<String>,
     #[serde(default)] pub supersedes: Vec<String>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub task_reopen_scope: Option<TaskReopenScope>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub origin: Option<PublicationOrigin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+pub struct PublicationOrigin {
+    pub agent_id:String,
+    pub context_entry_id:i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,8 +84,13 @@ impl Store {
             anyhow::ensure!(human(&tx,focus)?==u.focus_cycle,"Focus context changed; inspect the new user message");
             anyhow::ensure!(u.source_agent_id!=focus&&tx.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1)",[&u.source_agent_id],|r|r.get::<_,bool>(0))?,"choose an existing source conversation");
             anyhow::ensure!(human(&tx,&u.source_agent_id)?==u.source_context_entry_id,"source context changed; inspect newer messages before publishing");
+            if let Some(origin)=&u.origin {
+                anyhow::ensure!(u.source_request_entry_id>0&&u.revision_entry_id>0,"an explicit origin requires actual request and revision entries");
+                anyhow::ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM agents WHERE id=?1)",[&origin.agent_id],|r|r.get::<_,bool>(0))?,"choose an existing originating conversation");
+                anyhow::ensure!(human(&tx,&origin.agent_id)?==origin.context_entry_id,"origin context changed; inspect newer messages before publishing");
+            }
             for (id,source_only) in [(u.source_request_entry_id,true),(u.revision_entry_id,false)] {
-                let valid=id==0||tx.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND kind IN ('you','received') AND (agent_id=?2 OR (?3=0 AND agent_id=?4)))",params![id,u.source_agent_id,source_only,focus],|r|r.get::<_,bool>(0))?;
+                let valid=id==0||tx.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND kind IN ('you','received') AND (agent_id=?2 OR (?3=0 AND agent_id=?4)))",params![id,origin_agent(u),source_only,focus],|r|r.get::<_,bool>(0))?;
                 anyhow::ensure!(valid,"request and revision references must identify actual originating human entries");
             }
             anyhow::ensure!(u.revision_entry_id>=u.source_request_entry_id,"outcome revision precedes its originating request");
@@ -136,7 +149,8 @@ impl Store {
             let mut updates=Vec::new();
             for (payload,entry,revision,superseded) in rows {
                 let u:FocusUpdate=serde_json::from_str(&payload)?;
-                updates.push(json!({"requestId":u.request_id,"entryId":entry,"kind":u.kind,"outcomeId":u.outcome_id,"sourceAgentId":u.source_agent_id,"sourceRequestEntryId":u.source_request_entry_id,"revisionEntryId":u.revision_entry_id,"qualification":u.qualification,"evidenceEntryIds":u.evidence_entry_ids,"taskId":u.task_id,"taskReopenScope":u.task_reopen_scope,"current":superseded.is_none()&&current(c,focus,&u,&revision)?,"supersededBy":superseded,"sourceContextAdvanced":human(c,&u.source_agent_id)?!=u.source_context_entry_id,"focusContextAdvanced":cycle!=u.focus_cycle}));
+                let origin_advanced=u.origin.as_ref().map(|origin|human(c,&origin.agent_id).map(|context|context!=origin.context_entry_id)).transpose()?;
+                updates.push(json!({"requestId":u.request_id,"entryId":entry,"kind":u.kind,"outcomeId":u.outcome_id,"sourceAgentId":u.source_agent_id,"sourceRequestEntryId":u.source_request_entry_id,"revisionEntryId":u.revision_entry_id,"qualification":u.qualification,"evidenceEntryIds":u.evidence_entry_ids,"taskId":u.task_id,"taskReopenScope":u.task_reopen_scope,"origin":u.origin,"originContextAdvanced":origin_advanced,"current":superseded.is_none()&&current(c,focus,&u,&revision)?,"supersededBy":superseded,"sourceContextAdvanced":human(c,&u.source_agent_id)?!=u.source_context_entry_id,"focusContextAdvanced":cycle!=u.focus_cycle}));
             }
             let mut q=c.prepare("SELECT payload,revision FROM focus_updates WHERE focus_id=?1 AND kind='decision' AND focus_cycle=?2 AND entry_id>?2 AND superseded_by IS NULL")?;
             let mut decisions=0;
@@ -167,6 +181,7 @@ fn save_receipt(c:&Connection,focus:&str,u:&FocusUpdate,payload:&str,result:&str
 fn human(c:&Connection,agent:&str)->Result<i64> {
     Ok(c.query_row("SELECT COALESCE(MAX(id),0) FROM entries WHERE agent_id=?1 AND kind IN ('you','received')",[agent],|r|r.get(0))?)
 }
+fn origin_agent(u:&FocusUpdate)->&str {u.origin.as_ref().map_or(u.source_agent_id.as_str(),|origin|origin.agent_id.as_str())}
 fn reopened(c:&Connection,task:Option<&str>)->Result<i64> {
     let Some(task)=task else {return Ok(0)};
     Ok(c.query_row("SELECT CAST(value AS INTEGER) FROM kv WHERE key=?1",[format!("task-reopened-entry:{task}")],|r|r.get(0)).optional()?.unwrap_or(0))
@@ -175,8 +190,8 @@ fn scope_key(focus:&str,task:&str,entry:i64)->String {format!("focus-task-reopen
 fn scope_reopen(c:&Connection,focus:&str,u:&FocusUpdate,scope:&TaskReopenScope)->Result<()> {
     let task=u.task_id.as_deref().context("taskReopenScope requires taskId")?;
     anyhow::ensure!(scope.entry_id>0&&scope.entry_id==reopened(c,Some(task))?,"task reopen changed; inspect its current scope before classifying");
-    let human:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND kind IN ('you','received') AND agent_id IN (?2,?3))",params![scope.revision_entry_id,focus,u.source_agent_id],|r|r.get(0))?;
-    anyhow::ensure!(human,"reopen scope must cite the actual source or Focus human request");
+    let human:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1 AND kind IN ('you','received') AND agent_id IN (?2,?3,?4))",params![scope.revision_entry_id,focus,u.source_agent_id,origin_agent(u)],|r|r.get(0))?;
+    anyhow::ensure!(human,"reopen scope must cite the actual origin, source or Focus human request");
     anyhow::ensure!(!scope.outcome_ids.is_empty()&&scope.outcome_ids.len()<=10&&scope.outcome_ids.iter().all(|id|!id.trim().is_empty()&&id.len()<=200),"identify the reopened outcomes explicitly");
     let mut scope=scope.clone();scope.outcome_ids.sort();scope.outcome_ids.dedup();
     let payload=serde_json::to_string(&scope)?;let key=scope_key(focus,task,scope.entry_id);
@@ -212,9 +227,61 @@ mod tests {
         (store,path)
     }
     fn update(kind:&str,source:&str,request:i64)->FocusUpdate {
-        FocusUpdate{request_id:uuid::Uuid::new_v4().to_string(),kind:kind.into(),outcome_id:"requested-result".into(),source_agent_id:source.into(),source_request_entry_id:request,source_context_entry_id:request,focus_cycle:0,revision_entry_id:request,text:"The requested result is available; its remaining limits are recorded.".into(),existing_entry_id:None,evidence_entry_ids:vec![],qualification:if kind=="completion"{"prepared".into()}else{String::new()},task_id:None,supersedes:vec![],task_reopen_scope:None}
+        FocusUpdate{request_id:uuid::Uuid::new_v4().to_string(),kind:kind.into(),outcome_id:"requested-result".into(),source_agent_id:source.into(),source_request_entry_id:request,source_context_entry_id:request,focus_cycle:0,revision_entry_id:request,text:"The requested result is available; its remaining limits are recorded.".into(),existing_entry_id:None,evidence_entry_ids:vec![],qualification:if kind=="completion"{"prepared".into()}else{String::new()},task_id:None,supersedes:vec![],task_reopen_scope:None,origin:None}
     }
     fn add(store:&Store,source:&str,kind:EntryKind)->i64 {store.add_entry(source,now(),kind,"Representative source evidence","","").unwrap().id}
+    #[test]
+    fn independent_origins_preserve_evidence_ownership_and_visible_delivery() {
+        let (store,path)=fixture();
+        for (origin,worker) in [("source","other"),("other","source")] {
+            let old_result=add(&store,worker,EntryKind::Said);
+            let request=add(&store,origin,EntryKind::You);let revision=add(&store,origin,EntryKind::You);
+            let result=add(&store,worker,EntryKind::Said);let visible=add(&store,"focus",EntryKind::Said);
+            let mut u=update("completion",worker,request);u.source_context_entry_id=store.last_human_entry(worker).unwrap();u.revision_entry_id=revision;
+            u.origin=Some(PublicationOrigin{agent_id:origin.into(),context_entry_id:revision});u.evidence_entry_ids=vec![result];u.existing_entry_id=Some(visible);u.text.clear();u.outcome_id=format!("origin-{origin}");
+            let reject=|mut bad:FocusUpdate|{bad.request_id=uuid::Uuid::new_v4().to_string();assert!(store.publish_focus_update("focus",&bad,now()).is_err());};
+            let mut bad=u.clone();bad.origin=None;reject(bad);
+            let mut bad=u.clone();bad.origin.as_mut().unwrap().context_entry_id=0;reject(bad);
+            let mut bad=u.clone();bad.origin=Some(PublicationOrigin{agent_id:worker.into(),context_entry_id:u.source_context_entry_id});reject(bad);
+            let mut bad=u.clone();bad.origin.as_mut().unwrap().agent_id="absent".into();reject(bad);
+            let mut bad=u.clone();bad.source_request_entry_id=revision;bad.revision_entry_id=request;reject(bad);
+            let mut bad=u.clone();bad.source_request_entry_id=0;reject(bad);
+            let mut bad=u.clone();bad.evidence_entry_ids=vec![old_result];reject(bad);
+            let mut bad=u.clone();bad.evidence_entry_ids=vec![add(&store,origin,EntryKind::Said)];reject(bad);
+            let count=store.timeline("focus",1000).unwrap().len();
+            let (receipt,entry)=store.publish_focus_update("focus",&u,now()).unwrap();assert!(entry.is_none());assert_eq!(receipt["entryId"],visible);
+            let mut duplicate=u.clone();duplicate.request_id=uuid::Uuid::new_v4().to_string();assert_eq!(store.publish_focus_update("focus",&duplicate,now()).unwrap().0,receipt);
+            let newer=add(&store,origin,EntryKind::You);reject(duplicate.clone());
+            assert_eq!(store.publish_focus_update("focus",&u,now()).unwrap().0,receipt,"Existing exact receipts survive later context changes");
+            duplicate.origin.as_mut().unwrap().context_entry_id=newer;
+            assert!(store.publish_focus_update("focus",&duplicate,now()).is_err(),"A retry identifier cannot acquire changed provenance");
+            duplicate.request_id=uuid::Uuid::new_v4().to_string();
+            assert_eq!(store.publish_focus_update("focus",&duplicate,now()).unwrap().0,receipt,"A fresh unrelated context does not manufacture a new completion");
+            let context=store.focus_update_context("focus").unwrap();let saved=context["recentUpdates"].as_array().unwrap().iter().find(|row|row["entryId"]==visible).unwrap();
+            assert_eq!(saved["origin"]["agentId"],origin);assert_eq!(saved["originContextAdvanced"],true);assert_eq!(saved["current"],true);
+            assert_eq!(store.timeline("focus",1000).unwrap().len(),count,"Classification and retries never replay visible delivery");
+        }
+        let direct=update("progress","source",store.last_human_entry("source").unwrap());
+        assert!(serde_json::to_value(direct).unwrap().get("origin").is_none(),"Existing receipt payloads retain their serialization");
+        drop(store);std::fs::remove_file(path).unwrap();
+    }
+    #[test]
+    fn independent_origin_reopens_keep_worker_tasks_and_fresh_evidence() {
+        let (store,path)=fixture();let request=add(&store,"other",EntryKind::You);let result=add(&store,"source",EntryKind::Said);
+        let mut task=TaskItem{id:"origin-task".into(),text:"Requested result".into(),status:crate::model::TaskStatus::Done,parent_task_id:String::new(),blocked_by_task_id:String::new(),agent_id:"source".into(),position:0.0,images:vec![],created_at:now(),updated_at:now()};store.save_task(&task).unwrap();
+        let mut u=update("completion","source",request);u.source_context_entry_id=0;u.origin=Some(PublicationOrigin{agent_id:"other".into(),context_entry_id:request});u.task_id=Some(task.id.clone());u.evidence_entry_ids=vec![result];
+        store.publish_focus_update("focus",&u,now()).unwrap();
+        task.status=crate::model::TaskStatus::Incomplete;store.save_task(&task).unwrap();
+        let reopen=store.read(|c|reopened(c,Some(&task.id))).unwrap();
+        u.request_id=uuid::Uuid::new_v4().to_string();assert!(store.publish_focus_update("focus",&u,now()).is_err());
+        u.task_reopen_scope=Some(TaskReopenScope{entry_id:reopen,revision_entry_id:request,outcome_ids:vec![u.outcome_id.clone()]});
+        assert!(store.publish_focus_update("focus",&u,now()).is_err(),"A scoped origin reopen still rejects old worker evidence");
+        u.evidence_entry_ids=vec![add(&store,"source",EntryKind::Said)];store.publish_focus_update("focus",&u,now()).unwrap();
+        let correction=add(&store,"other",EntryKind::You);u.origin.as_mut().unwrap().context_entry_id=correction;u.revision_entry_id=correction;u.request_id=uuid::Uuid::new_v4().to_string();
+        assert!(store.publish_focus_update("focus",&u,now()).is_err());u.evidence_entry_ids=vec![add(&store,"source",EntryKind::Said)];store.publish_focus_update("focus",&u,now()).unwrap();
+        assert_eq!(store.tasks().unwrap()[0].agent_id,"source");assert_eq!(store.tasks().unwrap()[0].status,crate::model::TaskStatus::Incomplete);
+        drop(store);std::fs::remove_file(path).unwrap();
+    }
     #[test]
     fn completions_are_independent_of_pending_decisions_and_progress() {
         let (store,path)=fixture();

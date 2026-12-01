@@ -36,7 +36,7 @@ pub use intake::{IntakePolicy,IntakeMode,IntakeArrival};
 mod focus_updates;
 mod task_priorities;
 pub use task_priorities::{TaskPriority, TaskPriorityOrder, TaskPriorityState, ReviewPriorityState, DecisionReference};
-pub use focus_updates::FocusUpdate;
+pub use focus_updates::{FocusUpdate,PublicationOrigin};
 pub use focus::{FocusEventBatch, FocusTurnEvent, FocusInboxItem, FocusInboxUpdate, FocusInboxSnapshot};
 
 #[derive(Debug, Clone)]

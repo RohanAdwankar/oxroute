@@ -49,10 +49,10 @@ const api=async(path,body,method='POST')=>{const r=await fetch(base+path,body===
 const healthy=()=>until(async()=>{try{return(await fetch(base+'/api/health')).ok;}catch{return false;}},'Daemon did not start');
 const focusTurns=()=>turns.filter(turn=>turn.threadId===focusThread);
 const worker=async()=>{
- const agent=await api('/api/agents',{}),count=turns.length;
+ const agent=await api('/api/agents',{});
  await api('/api/say',{agent:agent.id,text:'Inspect authorized local evidence'});
- await until(()=>turns.length>count,'Worker did not start');
- return {agent,thread:turns.at(-1).threadId};
+ await until(async()=>{const current=(await api(`/api/agents/${agent.id}`)).agent;return current.sessionId&&sessions.get(current.sessionId)?.turn.status==='inProgress';},'Worker session did not start');
+ return {agent,thread:(await api(`/api/agents/${agent.id}`)).agent.sessionId};
 };
 try {
  await healthy();for(const name of ['automatic-titles','automatic-tags','recommendation-learning','next-action-suggestions'])await api(`/api/${name}`,{enabled:false});
@@ -60,7 +60,7 @@ try {
  const focus=await api('/api/focus/agent',{});await until(()=>turns.length===2,'Focus did not open');focusThread=turns.at(-1).threadId;
  const second=await worker();await writeFile(join(root,'prepared-result.txt'),'Representative prepared artifact.\n');finish(second.thread,'completed',true,'The requested artifact is prepared with inspected evidence; review remains outstanding.');await until(async()=>(await api(`/api/agents/${second.agent.id}`)).agent.status==='complete','Second result did not settle');
  const detail=id=>api(`/api/agents/${id}`);
- const evidence=async id=>{const data=await detail(id);return {request:data.timeline.filter(e=>e.kind==='you').at(-1).id,result:data.timeline.filter(e=>e.kind==='said').at(-1).id};};
+ const evidence=async id=>{await until(async()=>{const rows=(await detail(id)).timeline,request=rows.filter(e=>e.kind==='you').at(-1);return request&&rows.some(e=>e.kind==='said'&&e.id>request.id);},'Worker result evidence did not persist');const data=await detail(id);return {request:data.timeline.filter(e=>e.kind==='you').at(-1).id,result:data.timeline.filter(e=>e.kind==='said').at(-1).id};};
  const firstEvidence=await evidence(first.agent.id),secondEvidence=await evidence(second.agent.id);
  const connection=opened.find(value=>value.thread===focusThread).config['mcp_servers.oxroute_internal'];
  const call=async(args,name='publish_focus_update')=>{
@@ -148,6 +148,64 @@ try {
  assert.deepEqual(scopedSource.taskReopens.find(t=>t.taskId===task.id).scope.outcomeIds,['independent-audit']);
  await stop();daemon=start();await healthy();assert.deepEqual((await call(classification)).structuredContent,classified.structuredContent,'Scoped classification receipt survives restart');
  assert.equal((await api('/api/tasks')).find(t=>t.id===task.id).status,'incomplete','Independent audit is neither closed nor approved');
+ const crossPublications=[];
+ for(let index=0;index<2;index++){
+  const origin=await worker();finish(origin.thread,'completed',true,'Origin inspection retained.');await until(async()=>(await detail(origin.agent.id)).agent.status==='complete','Origin inspection did not settle');
+  const request=(await evidence(origin.agent.id)).request;
+  await api('/api/say',{agent:origin.agent.id,text:`Refine evidence category ${index}.`});
+  await until(()=>sessions.get(origin.thread)?.turn.status==='inProgress','Origin revision did not start');
+  const revision=(await detail(origin.agent.id)).timeline.filter(entry=>entry.kind==='you').at(-1).id;
+  finish(origin.thread,'completed',true,'Origin revision retained.');await until(async()=>(await detail(origin.agent.id)).agent.status==='complete','Origin revision did not settle');
+  const owner=await worker();finish(owner.thread,'completed',true,'Worker result independently validated.');await until(async()=>(await detail(owner.agent.id)).agent.status==='complete','Independent worker did not settle');
+  const workerEvidence=await evidence(owner.agent.id),originEvidence=await evidence(origin.agent.id);
+  const narrative=`Evidence category ${index} is already delivered.`;finish(focusThread,'completed',true,narrative);
+  await until(async()=>(await detail(focus.id)).timeline.some(entry=>entry.kind==='said'&&entry.text===narrative),'Existing cross-origin delivery missing');
+  const deliveredEntry=(await detail(focus.id)).timeline.find(entry=>entry.kind==='said'&&entry.text===narrative).id;
+  const prompt=`Reconcile evidence category ${index}.`;await api('/api/say',{agent:focus.id,text:prompt});
+  await until(()=>sessions.get(focusThread)?.turn.status==='inProgress'&&JSON.stringify(focusTurns().at(-1)?.input).includes(prompt),'Cross-origin reconciliation did not start');
+  const currentCycle=(await detail(focus.id)).timeline.filter(entry=>entry.kind==='you').at(-1).id;
+  const publication={...update('completion',owner.agent,workerEvidence,`cross-origin-${index}`),sourceRequestEntryId:request,revisionEntryId:revision,focusCycle:currentCycle,origin:{agentId:origin.agent.id,contextEntryId:revision},text:'',existingEntryId:deliveredEntry,qualification:'live',evidenceEntryIds:[workerEvidence.result]};
+  const invalid=async changes=>assert.equal((await call({...publication,...changes,requestId:crypto.randomUUID()})).isError,true);
+  await invalid({origin:{agentId:owner.agent.id,contextEntryId:workerEvidence.request}});
+  await invalid({origin:{agentId:'absent-origin',contextEntryId:0}});
+  await invalid({origin:{agentId:origin.agent.id,contextEntryId:0}});
+  await invalid({sourceContextEntryId:0});await invalid({sourceRequestEntryId:0});
+  await invalid({sourceRequestEntryId:revision,revisionEntryId:request});
+  await invalid({evidenceEntryIds:[originEvidence.result]});
+  const saidBefore=(await detail(focus.id)).timeline.filter(entry=>entry.kind==='said').length;
+  const classifiedOrigin=await call(publication);assert.equal(classifiedOrigin.isError,false,JSON.stringify(classifiedOrigin));assert.equal(classifiedOrigin.structuredContent.entryId,deliveredEntry);
+  assert.deepEqual((await detail(focus.id)).timeline.find(entry=>entry.id===deliveredEntry).sourceResults,{[owner.agent.id]:workerEvidence.result},'Visible source links remain bound to the actual worker evidence');
+  assert.deepEqual((await call({...publication,requestId:crypto.randomUUID()})).structuredContent,classifiedOrigin.structuredContent);
+  assert.equal((await detail(focus.id)).timeline.filter(entry=>entry.kind==='said').length,saidBefore,'Cross-origin classification does not replay delivery');
+  await api('/api/say',{agent:origin.agent.id,text:`Inspect a separate category ${index}.`});
+  const advanced=(await detail(origin.agent.id)).timeline.filter(entry=>entry.kind==='you').at(-1).id;
+  await invalid({});
+  const inspected={...publication,requestId:crypto.randomUUID(),origin:{agentId:origin.agent.id,contextEntryId:advanced}};
+  assert.deepEqual((await call(inspected)).structuredContent,classifiedOrigin.structuredContent,'Fresh unrelated origin context preserves the existing outcome');
+  await invalid({origin:inspected.origin,revisionEntryId:advanced});
+  await api('/api/interrupt',{agent:origin.agent.id});
+  crossPublications.push({publication,receipt:classifiedOrigin.structuredContent});
+ }
+ await stop();daemon=start();await healthy();
+ for(const {publication,receipt} of crossPublications)assert.deepEqual((await call(publication)).structuredContent,receipt,'Cross-origin receipts survive restart and advanced contexts');
+ if(process.env.TEST_URL){
+  const {chromium}=await import('playwright'),browser=await chromium.launch();
+  try{
+   const page=await browser.newPage();await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});
+   await page.route('**/api/**',async route=>{const request=route.request(),url=new URL(request.url());if(url.pathname==='/api/version')return route.continue();if(request.method()!=='GET')return route.fulfill({json:[]});return route.fulfill({response:await page.request.get(base+url.pathname+url.search,{headers:request.headers()})});});
+   const cdp=await page.context().newCDPSession(page);
+   await page.goto(`${process.env.TEST_URL}/?agent=${focus.id}`);
+   for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
+    const viewport={width:Math.round(width/zoom),height:Math.round(900/zoom)};await page.setViewportSize(viewport);await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});
+    for(const {receipt} of crossPublications){const entry=page.locator(`[data-entry="${receipt.entryId}"]`);await entry.waitFor();assert.equal(await entry.count(),1);}
+    await page.locator(`[data-entry="${crossPublications.at(-1).receipt.entryId}"]`).scrollIntoViewIfNeeded();
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'Classified completion stays within the viewport');
+    if(process.env.SCREENSHOT)await page.screenshot({path:`${process.env.SCREENSHOT}.origin-${width}-${zoom}.png`});
+   }
+  }finally{await browser.close();}
+ }
  await api('/api/interrupt',{agent:focus.id});
+ assert.equal((await call({...crossPublications.at(-1).publication,requestId:crypto.randomUUID()})).isError,true,'Explicit origin cannot bypass stopped Focus');
  console.log('Authenticated native publication delivered one relevant completion despite two unrelated progress updates and two pending decisions; duplicate/restart receipts, new revisions, task reopen evidence, stop, direct replies and unchanged approval state pass.');
+ console.log('Interchangeable independent origins retain actual human requests/revisions and worker evidence; stale contexts, wrong ownership, reversed chronology, old evidence, duplicate delivery and stopped publication are rejected.');
 }finally{await stop();for(const socket of rpc.clients)socket.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}
