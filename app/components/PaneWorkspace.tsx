@@ -132,10 +132,10 @@ export function PaneWorkspace({ workspace, ids, revision, keyboard, onActivate, 
         else onDock(event, node, over.edge);
         setDrag(null); setOver(null);
       }}>
-      {children(node, ids.indexOf(node), <button data-pane-handle draggable aria-label={`Move pane ${node}`} title="Drag to an edge of another pane" className="h-[var(--cell)] w-[var(--cell)] shrink-0 cursor-grab text-faint"
+      {children(node, ids.indexOf(node), <button data-pane-handle draggable aria-label={`Move pane ${node}`} title="Drag to an edge of another pane" className="flex h-[var(--cell)] w-[var(--cell)] shrink-0 cursor-grab items-center justify-center text-faint"
         onContextMenu={event => { event.preventDefault(); setMenu({ id: node, x: Math.max(0, Math.min(event.clientX, window.innerWidth - 280)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 360)) }); }}
         onDragStart={event => { event.dataTransfer.setData("application/x-oxroute-pane", node); onDragStart(event, node); setDrag(node); }}
-        onDragEnd={event => { onDragEnd(event); setDrag(null); setOver(null); }}>⋮</button>)}
+        onDragEnd={event => { onDragEnd(event); setDrag(null); setOver(null); }}><Icon name="grip" /></button>)}
       {over?.id === node && <div aria-label={`Place pane ${over.edge}`} className="pointer-events-none absolute z-40 bg-edge/20" style={over.edge === "left" || over.edge === "right" ? { top: 0, bottom: 0, width: "50%", [over.edge]: 0 } : { left: 0, right: 0, height: "50%", [over.edge]: 0 }} />}
     </div>;
     const junctions = ancestors.filter((ancestor, index) => ancestor.axis !== node.axis && ancestors.slice(index + 1).every(next => next.axis !== ancestor.axis || next.side !== ancestor.side))
