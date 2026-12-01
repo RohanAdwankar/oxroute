@@ -27,6 +27,7 @@ export function Inbox({
   onSelect,
   onAction,
   onClear,
+  onRefresh,
   busy,
   waitingCount,
   cursor,
@@ -43,6 +44,7 @@ export function Inbox({
   onSelect: (item: InboxItem) => void;
   onAction:(item:InboxItem,action:string,draft?:string)=>Promise<NonNullable<InboxItem["review"]>>;
   onClear: () => void;
+  onRefresh: () => Promise<void>;
   waitingCount?: number;
   busy: boolean;
   /// Which row the keyboard is on, as an index into `rows`.
@@ -54,6 +56,13 @@ export function Inbox({
   const waiting = waitingCount ?? items.filter(item=>attention(item)==="response_needed").length;
   const unreviewed=items.filter(item=>attention(item)==="unreviewed").length;
   const name = (id: string) => agents.find((a) => a.id === id)?.name || "Existing conversation";
+  const [refreshing, setRefreshing] = useState(false);
+  const sourceStatus = connectors?.filter(source => source.configured).map(source => `${source.source === "outlook-inbox" ? "Outlook" : "Slack"}: ${source.error ? `${source.partial ? "partial sync: " : ""}${source.error}` : source.lastSync ? "synced" : "loading"}`).join("\n");
+  const refresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try { await onRefresh(); } finally { setRefreshing(false); }
+  };
 
   return (
     <aside className="flex h-full w-full flex-col bg-card">
@@ -63,6 +72,7 @@ export function Inbox({
         <span className="min-w-0 max-w-full text-[11.5px] text-faint [overflow-wrap:anywhere]">
           {waiting ? `${waiting} waiting` : unreviewed ? `${unreviewed} to review` : "all clear"}
         </span>
+        <button type="button" onClick={() => void refresh()} disabled={refreshing} aria-label="Refresh inbox" aria-busy={refreshing} title={["Refresh inbox", sourceStatus].filter(Boolean).join("\n")} className="ml-3 cursor-pointer text-faint hover:text-ink disabled:cursor-default disabled:opacity-50"><span className={refreshing ? "block animate-spin motion-reduce:animate-none" : "block"}><Icon name="refresh" size={14} /></span></button>
         <button type="button" onClick={onClear} disabled={busy || !items.some(item=>item.state==="waiting"&&!item.contextSubmission)} aria-label="Clear all inbox arrivals" title="Clear all" className="ml-3 cursor-pointer text-faint hover:text-ink disabled:cursor-default disabled:opacity-30"><Icon name="discard" size={14} /></button>
         <button
           type="button"
@@ -107,9 +117,6 @@ export function Inbox({
           ),
         )}
       </div>
-      {connectors?.filter(source => source.configured).map(source => <div key={source.source} className="px-[18px] py-1 text-[11px] text-faint" title={source.error ?? "Read-only; waiting for your routing decision"}>
-        {source.source === "outlook-inbox" ? "Outlook" : "Slack"} · {source.error ? ((source as {partial?:boolean}).partial ? "partial sync" : "sync interrupted") : source.lastSync ? "synced" : "loading"}
-      </div>)}
     </aside>
   );
 }

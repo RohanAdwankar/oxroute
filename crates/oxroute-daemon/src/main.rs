@@ -257,6 +257,7 @@ async fn serve() -> Result<()> {
         .route("/api/intake/{id}",get(intake_item))
         .route("/api/intake/{id}/action",post(inbox_action))
         .route("/api/intake/{id}/thread",get(inbox_thread_history))
+        .route("/api/inbox/refresh", post(refresh_inbox))
         .route("/api/say", post(say))
         .route("/api/agents/{id}/reviews/{review}/image", get(review_image))
         .route("/api/agents/{id}/reviews/{review}/context", get(review_context))
@@ -1331,6 +1332,10 @@ struct NoteBody {
 #[utoipa::path(get, path = "/api/task-notes", operation_id = "notes.list", responses((status = 200, body = serde_json::Value)))]
 async fn task_notes(State(hub): Hubs) -> Result<Json<Vec<oxroute_core::TaskNote>>, Failed> {
     Ok(Json(hub.task_notes()?))
+}
+
+async fn refresh_inbox(State(hub): Hubs) -> Json<serde_json::Value> {
+    Json(json!({"connectors": oxroute_core::inbox::refresh(&hub).await}))
 }
 
 #[utoipa::path(post, path = "/api/tasks/{id}/notes", operation_id = "notes.add", params(("id" = String, Path)), request_body = NoteBody, responses((status = 200, body = serde_json::Value)))]

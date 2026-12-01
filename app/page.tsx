@@ -1517,6 +1517,7 @@ export default function Home() {
                 active={focus === "inbox"}
                 waitingCount={snapshot.inboxWaiting==null?undefined:Math.max(0,snapshot.inboxWaiting-inboxActions.waitingDelta)}
                 onClear={() => void run(() => api.clearInbox(snapshot.inboxClearThrough ?? 0), clearRouting)}
+                onRefresh={async () => { try { await api.refreshInbox(); reload(); } catch (error) { complain(error); } }}
                 onCollapse={() => setInboxVisible(false)}
               />
             </div>
