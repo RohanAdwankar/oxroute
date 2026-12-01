@@ -7,8 +7,11 @@ collection counts first, then select needed rows and scalar fields from one
 decoded representation.
 Selecting a parent map also selects all its descendants. A short sibling text
 block does not bound a structured object. Apply explicit collection and complete
-serialized-byte budgets before emitting the selected output; terminal output
-caps and presentation truncation operate too late to provide this preflight.
+serialized-byte budgets before emitting the selected output. Bound each selected
+record's text as well, including task notes, then check the aggregate across all
+records and output blocks; selecting fields alone does not bound their values.
+Terminal output caps and presentation truncation operate too late to provide
+this preflight.
 
 Before preparing a private input replacement, inspect destination existence and
 current contents. Represent an existing-path replacement as one update; never
