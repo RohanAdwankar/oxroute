@@ -6,8 +6,13 @@ does not bound a structured object. Use explicit keys and collection limits.
 
 Import `projectDiagnostic` from `scripts/project-diagnostic.mjs` in Node. In a
 restricted orchestration runtime, load its self-contained function body from that
-maintained source into the caller; it requires no Node or browser globals. Retain
-raw native results in the runtime's private store and use a later call for values.
+maintained source into the caller; it requires no Node or browser globals.
+Initialize it from that source for each execution lifecycle, or positively verify
+a cached callable before reuse. A transient tool store is not durable
+initialization: a missing or non-callable cached value requires loading the same
+maintained function before source reads or emission. Retain raw native results
+privately for later shape-informed selection; verify any transient stored result
+still exists before using it.
 
 ```js
 const shape = projectDiagnostic(raw, value => ({
