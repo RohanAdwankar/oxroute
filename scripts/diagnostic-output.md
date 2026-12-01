@@ -48,8 +48,15 @@ execution-owned private files, verify transport/HTTP status and expected content
 before parsing, then use the existing projection helper; apply the same private
 capture to error bodies. Use a fresh private capture directory per execution on
 storage with verified free capacity, rather than shared temporary filenames.
-Excess log bytes are discarded and `outputComplete` becomes false; the process continues so output limits cannot interrupt an in-flight
-mutation. Its exit status is retained separately from capture completeness.
+On a failed write, preserve the original filesystem error and stop dependent
+parsing or persistence claims. Inspect the destination mount's free space and
+inodes; an empty or partial file after `ENOSPC` does not establish malformed data
+or denied access. Use available authorized storage and verify complete writes by
+readback. Clean up only verified obsolete scratch owned by the current workflow;
+preserve unrelated artifacts and history, and verify capacity before reporting
+space restored.
+Excess log bytes are discarded and `outputComplete` becomes false; the process
+continues so output limits cannot interrupt an in-flight mutation. Its exit status is retained separately from capture completeness.
 Inspect/project private logs with the existing helper before emission. Incomplete
 capture is not a reason to replay an already executed mutation. The runner is an
 opt-in internal workflow, not a product command or a global execution interceptor.
