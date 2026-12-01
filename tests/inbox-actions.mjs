@@ -231,3 +231,5 @@ try{
  console.log('Real daemon inline local generation/edit/error retention, no conversation creation, resolve/recovery, stale prediction rejection, durable deduped internal route/restart, task/review/history preservation and desktop/narrow80/100/125% controls pass.');
 }catch(error){if(process.env.INBOX_SCREENSHOTS&&page&&!page.isClosed())await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'failure.png'),fullPage:true}).catch(()=>{});throw error;}
 finally{db?.close();await browser?.close();await stop();for(const client of rpc.clients)client.terminate();proxy.closeAllConnections();await new Promise(done=>proxy.close(done));await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}
+
+await import('./inbox-dismiss.mjs');
