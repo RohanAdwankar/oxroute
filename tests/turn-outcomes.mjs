@@ -6,6 +6,7 @@ import {resolve,join} from 'node:path';
 import {createRequire} from 'node:module';
 const {WebSocketServer}=createRequire(import.meta.url)('next/dist/compiled/ws');
 assert.ok(process.env.TEST_DAEMON);
+if(process.env.TEST_URL){const response=await fetch(process.env.TEST_URL+'/api/version');assert.ok(response.ok,'Frontend validation prerequisite is unavailable');assert.equal(typeof(await response.json()).version,'string');}
 await mkdir('.tmp',{recursive:true});const root=await mkdtemp(resolve('.tmp/turn-outcomes-'));
 const listen=server=>new Promise(done=>server.listen(0,'127.0.0.1',()=>done(server.address().port)));
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
@@ -57,13 +58,14 @@ try {
   const said=(await view(agent.id)).timeline.filter(entry=>entry.kind==='said');assert.equal(said.length,answer?1:0);
  }
  const failed=await begin();finish(failed.thread,'failed',null);await settled(failed.agent.id,'stalled');
+ await until(async()=>(await failures(failed.agent.id)).length===1,'Failure notice was not retained');
  assert.equal((await failures(failed.agent.id)).length,1);finish(failed.thread,'failed',null);await pause(80);assert.equal((await failures(failed.agent.id)).length,1);
- rejectStart=true;const rejected=await api('/api/agents',{});await api('/api/say',{agent:rejected.id,text:'Inspect current evidence'});await settled(rejected.id,'stalled');assert.equal((await failures(rejected.id)).length,1);rejectStart=false;
+ rejectStart=true;const rejected=await api('/api/agents',{});await api('/api/say',{agent:rejected.id,text:'Inspect current evidence'});await settled(rejected.id,'stalled');await until(async()=>(await failures(rejected.id)).length===1,'Rejected start notice was not retained');rejectStart=false;
  const recovered=await begin();await stop();finish(recovered.thread,'completed','',false);daemon=start();await healthy();await settled(recovered.agent.id,'complete');assert.equal((await failures(recovered.agent.id)).length,0);
  const focus=await api('/api/focus/agent',{});await until(async()=>sessions.has((await view(focus.id)).agent.sessionId),'Focus did not start');
  const worker=await api('/api/agents',{}),request={agentId:focus.id,targetId:worker.id,text:'Inspect retained evidence',requestId:crypto.randomUUID(),urgent:false};
  await api('/api/focus/messages',request);let thread;await until(async()=>{thread=(await view(worker.id)).agent.sessionId;return sessions.has(thread);},'Coordination turn did not start');
- await stop();finish(thread,'failed',null,false);daemon=start();await healthy();await settled(worker.id,'stalled');assert.equal((await failures(worker.id)).length,1);
+ await stop();finish(thread,'failed',null,false);daemon=start();await healthy();await settled(worker.id,'stalled');await until(async()=>(await failures(worker.id)).length===1,'Recovered failure notice was not retained');
  const count=turns.filter(turn=>turn.thread===thread).length;await api('/api/focus/messages',request);await pause(100);assert.equal(turns.filter(turn=>turn.thread===thread).length,count,'Accepted coordination input cannot replay after a failed terminal frame and restart');
  if(process.env.TEST_URL){
   const proxy=createServer((req,res)=>{const upstream=forward(new URL(req.url,req.url.startsWith('/api/')&&!req.url.startsWith('/api/version')?base:process.env.TEST_URL),{method:req.method,headers:req.headers},reply=>{res.writeHead(reply.statusCode,reply.headers);reply.pipe(res);});upstream.on('error',()=>{if(!res.headersSent)res.writeHead(502);res.end();});req.pipe(upstream);res.on('close',()=>upstream.destroy());});
@@ -81,6 +83,12 @@ try {
   }finally{await browser.close();proxy.closeAllConnections();await new Promise(done=>proxy.close(done));}
  }
  console.log('Actual daemon and JSON-RPC runtime retain successful empty/nonempty completions, direct failures, rejected starts, terminal-frame deduplication, coordination provenance and restart receipts without external sources.');
+}catch(error){
+ if(process.env.OUTCOME_EVIDENCE){
+  const state=await api('/api/state').catch(()=>null);
+  await writeFile(process.env.OUTCOME_EVIDENCE,JSON.stringify({error:String(error),state,turns,sessions:[...sessions].map(([thread,{turn}])=>({thread,turn}))}),{flag:'wx'}).catch(()=>{});
+ }
+ throw error;
 }finally{
  await stop();for(const client of rpc.clients)client.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});
 }
