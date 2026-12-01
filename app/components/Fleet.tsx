@@ -102,8 +102,8 @@ export function Fleet({
                 ? `“${clip(routing.display?.preview ?? routing.signal.text, 120)}”`
                 : `${routing.signal.attachments.length} attachment(s)`}
             </span>
-            {routing.recommendation && <span className="ml-auto truncate text-[11.5px] text-faint" title={routing.recommendation.reason} aria-label="Suggested route">
-              {routing.recommendation.action === "existing" ? routing.recommendation.agentIds.map(id => agents.find(agent => agent.id === id)?.name ?? "Conversation").join(", ") : routing.recommendation.action === "spawn" ? "New agent" : "Dismiss"}
+            {routing.recommendation?.action === "discard" ? <button type="button" disabled={busy} onClick={onDiscard} aria-label="Dismiss" title={routing.recommendation.reason} className="ml-auto shrink-0 cursor-pointer text-[11.5px] text-faint hover:text-ink disabled:cursor-default disabled:opacity-40">Dismiss</button> : routing.recommendation && <span className="ml-auto truncate text-[11.5px] text-faint" title={routing.recommendation.reason} aria-label="Suggested route">
+              {routing.recommendation.action === "existing" ? routing.recommendation.agentIds.map(id => agents.find(agent => agent.id === id)?.name ?? "Conversation").join(", ") : "New agent"}
             </span>}
           </>
         ) : (
