@@ -169,7 +169,12 @@ try{
  assert.ok(turns.every(turn=>turn.input.some(input=>input.text?.includes(notePolicy))),'Focus and owner turns receive the same dedicated note write/readback contract');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(notePolicy)),`${scope} turns retain canonical note persistence guidance`);
  const coordination=turn=>turn.input.find(input=>input.text?.startsWith('Prefer oxroute_internal'))?.text;
+  const coordinationSource=await readFile(new URL('../crates/oxroute-core/src/hub/tools.rs',import.meta.url),'utf8');
+  const coordinationLine=coordinationSource.split('\n').find(line=>line.includes('const COORDINATION_DELIVERY_GUIDANCE:'));
+  assert.ok(coordinationLine,'Maintained coordination guidance is present before runtime comparison');
+  const coordinationPolicy=JSON.parse(coordinationLine.slice(coordinationLine.indexOf('=')+1).trim().slice(0,-1));
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]]){
+   assert.ok(coordination(turn)?.includes(coordinationPolicy),`${scope} turns retain the canonical outgoing-operation identity and delivery contract`);
   assert.ok(coordination(turn)?.includes(`agentId set to your own session ${focus.id}, targetId set to the intended other conversation's verified ID`),`${scope} Focus coordination guidance targets another conversation`);
  }
  assert.ok(turns.some(turn=>turn.threadId!==focusThread&&coordination(turn)?.includes(`targetId set to ${focus.id},`)),'Worker reports retain their supported Focus destination');
