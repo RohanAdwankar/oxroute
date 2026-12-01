@@ -65,7 +65,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     finally { setBusy(false); }
   };
   return <section data-browser-pane={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
-    <header data-pane-header className="flex h-[var(--cell)] shrink-0 items-center gap-2 border-b border-rule px-2 text-[12px]">
+    <header data-pane-header className="flex min-h-[var(--bar)] shrink-0 items-center gap-2 border-b border-rule px-2 text-[12px]">
       {handle}<span data-pane-title>Browser</span>
       <span role="status" className="ml-auto text-faint">{human ? "You have control" : "Agent has control"}</span>
       <button disabled={busy || !info} onClick={() => void toggle()} className="cursor-pointer bg-band px-2 py-1 disabled:opacity-50">{human ? "Resume agent" : "Take control"}</button>

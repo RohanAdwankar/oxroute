@@ -63,7 +63,7 @@ export function Chrome({
     return () => { resize.disconnect(); settings.disconnect(); };
   }, [scaleKey]);
   return (
-    <header data-app-header style={{ zoom: scale }} className="flex min-h-[var(--bar)] shrink-0 flex-wrap items-stretch border-b border-rule bg-card">
+    <header data-app-header style={{ zoom: scale }} className="flex min-h-[var(--bar)] shrink-0 flex-wrap items-center border-b border-rule bg-card">
       <div className="flex items-stretch" role="group" aria-label="Input routing">
         <ModeButton
           label="Ask me before routing inputs"

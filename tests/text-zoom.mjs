@@ -16,14 +16,14 @@ try{
   for(let i=0;i<5;i++)await page.keyboard.press('Meta+-');
   const smaller=await inspect();assert.ok(Math.abs(smaller.font-before.font*.5)<.1);assert.ok(Math.abs(smaller.icon-before.icon*.5)<.1&&Math.abs(smaller.cell-before.cell*.5)<.1,'Zoom-out controls retain their proportion to reading text');assert.ok(!smaller.overflow);await page.keyboard.press('Meta+0');
   for(let i=0;i<5;i++)await page.keyboard.press('Meta+=');
-  let after=await inspect();assert.ok(Math.abs(after.font-before.font*1.5)<.1);assert.deepEqual([after.bar,after.cell,after.icon],[before.bar,before.cell,before.icon],'Text growth retains toolbar and icon geometry');assert.ok(after.line>=after.font&&!after.overflow,'Larger text has line space and reflows within the viewport');
+  let after=await inspect();assert.ok(Math.abs(after.font-before.font*1.5)<.1);assert.deepEqual([after.cell,after.icon],[before.cell,before.icon],'Text growth retains capped controls and icons');assert.ok(after.bar>=before.bar,'Header rows accommodate enlarged labels');assert.ok(after.line>=after.font&&!after.overflow,'Larger text has line space and reflows within the viewport');
   for(let i=0;i<5;i++)await page.keyboard.press('Meta+-');assert.equal((await inspect()).font,before.font);
-  for(let i=0;i<10;i++)await page.keyboard.press('Control+Shift+=');after=await inspect();assert.ok(Math.abs(after.font-before.font*2)<.1);assert.deepEqual([after.bar,after.cell,after.icon],[before.bar,before.cell,before.icon]);
+  for(let i=0;i<10;i++)await page.keyboard.press('Control+Shift+=');after=await inspect();assert.ok(Math.abs(after.font-before.font*2)<.1);assert.deepEqual([after.cell,after.icon],[before.cell,before.icon]);assert.ok(after.bar>=before.bar);
   if(width===1280){const time=await page.locator('[data-message-time]').first().boundingBox(),body=await content.boundingBox();assert.ok(time.x+time.width<=body.x,'Timestamp text cannot overlap the growing message');}
   await page.reload();await content.waitFor();assert.equal((await inspect()).font,after.font,'Reading size survives reload');assert.equal(await composer.inputValue(),'Retain this draft.');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT.replace('.png',`-${width}.png`)});
   await page.keyboard.press('Control+0');assert.equal((await inspect()).font,before.font);await composer.fill('Retain this draft.');
  }
  await page.keyboard.press('=');assert.equal(await composer.inputValue(),'Retain this draft.=','Unmodified input remains available');
- console.log('Repeated Cmd/Ctrl plus, minus and reset scale reading text with stable icons and toolbar, preserve drafts and reload size, and reflow at desktop/mobile widths including 200%.');
+ console.log('Repeated Cmd/Ctrl plus, minus and reset scale reading text with capped icons and adaptive text rows, preserve drafts and reload size, and reflow at desktop/mobile widths including 200%.');
 }finally{await browser.close();}

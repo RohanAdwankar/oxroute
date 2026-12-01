@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import {fixtureIntakeStatus} from './fixture-state.mjs';
 
 const agent = { id: 'toolbar-scale', name: 'Toolbar scale', cwd: '/workspace', backend: 'codex', model: 'fixture', status: 'complete', updatedAt: 1 };
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 }, deviceScaleFactor: 4 });
+  await page.route('**/api/intake/policies',route=>route.fulfill({json:fixtureIntakeStatus}));
   await page.route('**/api/state', r => r.fulfill({ json: { mode: 'ask', agents: [agent], archived: [], messages: {}, tasks: [], taskNotes: [], inbox: [], paneLinks: {}, tags: {}, boards: [], sources: [], models: [], backends: [] } }));
   await page.route('**/api/events', r => r.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' }));
   await page.route('**/api/agents/*', r => r.fulfill({ json: { agent, timeline: [{ id: 1, agentId: agent.id, kind: 'said', text: 'Toolbar follows the conversation header.', detail: '', at: 1 }], delivery: 'start' } }));
@@ -32,7 +34,7 @@ try {
   await page.setViewportSize({ width: 400, height: 800 });
   const narrow = await inspect();
   assert.equal(narrow.scale, 0.5, 'Narrow/zoomed viewport uses the configured pane scale');
-  assert.ok(Math.abs(narrow.toolbar - narrow.header) <= 1, 'Toolbar controls match pane header height');
+  assert.ok(Math.abs(narrow.toolbar - wide.toolbar*narrow.scale) <= 1 && narrow.header>=narrow.toolbar, 'Toolbar controls follow pane scale while headers fit their text');
   assert.ok(Math.abs(narrow.icon - wide.icon * narrow.scale) < 0.5, 'Global icons scale with pane text');
   assert.equal(await pane.locator('[data-composer]').inputValue(), 'Keep this draft.');
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT, clip: { x: 0, y: 0, width: 400, height: 200 } });
@@ -40,7 +42,7 @@ try {
   await scaling.getByRole('button').nth(0).click();
   await page.keyboard.press('Escape');
   const unscaled = await inspect();
-  assert.ok(Math.abs(unscaled.toolbar - unscaled.header) <= 1, 'Disabling adaptive scaling restores both bars together');
+  assert.ok(Math.abs(unscaled.toolbar-wide.toolbar)<=1 && unscaled.header>=unscaled.toolbar, 'Disabling adaptive scaling restores controls and keeps text rows readable');
   await settings.click();
   await scaling.getByRole('button').nth(1).click();
   await page.keyboard.press('Escape');

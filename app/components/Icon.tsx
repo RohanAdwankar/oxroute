@@ -7,6 +7,7 @@ export type IconName =
   | "back"
   | "board"
   | "chevronDown"
+  | "close"
   | "collapse"
   | "copy"
   | "diagram"
@@ -55,6 +56,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
     back: <path d="m10.5 3-5 5 5 5M5.5 8H15" />,
     board: <><rect x="1.5" y="2.5" width="3.5" height="11" rx=".5" /><rect x="6.25" y="2.5" width="3.5" height="7" rx=".5" /><rect x="11" y="2.5" width="3.5" height="9" rx=".5" /></>,
     chevronDown: <path d="m3 6 5 5 5-5" />,
+    close: <path d="m4 4 8 8M12 4l-8 8" />,
     collapse: <path d="m10 3-5 5 5 5" />,
     copy: <><rect x="5.5" y="5.5" width="8" height="8" rx="1" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></>,
     diagram: <><rect x="1.5" y="2" width="5" height="3.5" rx=".5" /><rect x="9.5" y="2" width="5" height="3.5" rx=".5" /><rect x="5.5" y="10.5" width="5" height="3.5" rx=".5" /><path d="M4 5.5v2.5h8V5.5M8 8v2.5" /></>,

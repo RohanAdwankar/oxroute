@@ -412,8 +412,8 @@ export const TaskPanel = memo(function TaskPanel({
           </label>
         </>}
       </div>}
-      <div data-task-rail title="Drag the left edge to expand tasks" className="hidden h-[var(--bar)] shrink-0 items-center justify-center border-b border-rule text-faint"><Icon name="tasks" /></div>
-      <div className="flex h-[var(--bar)] shrink-0 items-stretch border-b border-rule">
+      <div data-task-rail title="Drag the left edge to expand tasks" className="hidden min-h-[var(--bar)] shrink-0 items-center justify-center border-b border-rule text-faint"><Icon name="tasks" /></div>
+      <div className="flex min-h-[var(--bar)] shrink-0 items-stretch border-b border-rule">
       {onDecisions && <button type="button" aria-label="All tasks" aria-pressed={!decisions} title={decisions ? "All tasks" : "Your decisions"} onClick={onDecisions} className="shrink-0 cursor-pointer px-3 text-faint hover:text-ink"><Icon name={decisions ? "tasks" : "ask"} size={14} /></button>}
       <input type="search" aria-label="Search tasks" placeholder={decisions ? "Your decisions" : "Search tasks"} value={query} onChange={event => onSearch(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur(); } }} className="min-w-0 flex-1 bg-transparent px-5 text-[12px] outline-none" />
       <button type="button" aria-label="Only open conversations" aria-pressed={scope !== undefined} title={scope ? "All tasks" : "Open conversations"} onClick={onScope}

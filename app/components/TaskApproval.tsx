@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 import type { TaskItem } from "../lib/types";
+import {useMenuViewport} from "../lib/use-menu-viewport";
 
 export function TaskApproval({ task, busy, approve, approveAll, correct }: {
   task: TaskItem;
@@ -13,11 +14,12 @@ export function TaskApproval({ task, busy, approve, approveAll, correct }: {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  useMenuViewport(menuRef,menu);
   useEffect(() => {
     if (!menu) return;
     const outside = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
     const key = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { event.stopPropagation(); setMenu(null); buttonRef.current?.focus(); }
+      if (event.key === "Escape") { event.preventDefault();event.stopPropagation(); setMenu(null); buttonRef.current?.focus(); }
     };
     window.addEventListener("pointerdown", outside);
     window.addEventListener("keydown", key);
