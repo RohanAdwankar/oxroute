@@ -13,7 +13,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async_with_config, tungstenite::{protocol::WebSocketConfig, Message}};
 
 /// Variables that tell a coding agent it is already inside one.
 ///
@@ -45,10 +45,16 @@ pub struct JsonSocket {
 }
 
 impl JsonSocket {
-    pub async fn connect(url: &str) -> Result<(Self, mpsc::UnboundedReceiver<Value>)> {
+    pub async fn connect(url: &str) -> Result<(Self, mpsc::UnboundedReceiver<Result<Value, String>>)> {
         let mut attempts = 0;
         let socket = loop {
-            match connect_async(url).await {
+            // The local protocol carries complete histories and tool output.
+            // WebSocket frame boundaries must not impose content limits.
+            match connect_async_with_config(url, Some(WebSocketConfig {
+                max_message_size: None,
+                max_frame_size: None,
+                ..WebSocketConfig::default()
+            }), false).await {
                 Ok((socket, _)) => break socket,
                 Err(error) => {
                     attempts += 1;
@@ -62,28 +68,32 @@ impl JsonSocket {
             // without teaching normal request failures to retry themselves.
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         };
-        let (mut writer, mut reader) = socket.split();
-
+        let mut socket = socket;
         let (writes, mut pending) = mpsc::unbounded_channel::<String>();
+        let (lines, rx) = mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Some(text) = pending.recv().await {
-                if writer.send(Message::Text(text.into())).await.is_err() {
-                    break;
-                }
-            }
-            let _ = writer.close().await;
-        });
-
-        let (lines, rx) = mpsc::unbounded_channel::<Value>();
-        tokio::spawn(async move {
-            while let Some(Ok(message)) = reader.next().await {
-                let Ok(text) = message.into_text() else { continue };
-                if let Ok(value) = serde_json::from_str(&text) {
-                    if lines.send(value).is_err() {
-                        break;
+            let reason = loop {
+                tokio::select! {
+                    text = pending.recv() => {
+                        let Some(text) = text else { break "client disconnected".to_string() };
+                        if let Err(error) = socket.send(Message::Text(text)).await {
+                            break error.to_string();
+                        }
+                    }
+                    frame = socket.next() => match frame {
+                        Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                            if let Some(value) = message.into_text().ok().and_then(|text| serde_json::from_str(&text).ok()) {
+                                if lines.send(Ok(value)).is_err() { break "client disconnected".to_string() }
+                            }
+                        },
+                        Some(Ok(Message::Close(frame))) => break format!("peer closed the connection: {frame:?}"),
+                        Some(Ok(_)) => {},
+                        Some(Err(error)) => break error.to_string(),
+                        None => break "connection ended without a close frame".to_string(),
                     }
                 }
-            }
+            };
+            let _ = lines.send(Err(format!("Codex app-server connection lost: {reason}")));
         });
         Ok((JsonSocket { writes }, rx))
     }
@@ -197,4 +207,33 @@ pub fn child_env() -> Vec<(String, String)> {
     std::env::vars()
         .filter(|(k, _)| !NESTING.contains(&k.as_str()) && !WITHHELD.contains(&k.as_str()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn socket_preserves_large_protocol_messages_and_reports_disconnects() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            for size in [20 << 20, 65 << 20] {
+                let message = serde_json::json!({"output":"z".repeat(size)}).to_string();
+                socket.send(Message::Text(message)).await.unwrap();
+            }
+            socket.close(None).await.unwrap();
+        });
+        let (_socket, mut messages) = JsonSocket::connect(&url).await.unwrap();
+        for size in [20 << 20, 65 << 20] {
+            let value = messages.recv().await.unwrap().unwrap();
+            assert_eq!(value["output"].as_str().unwrap().len(), size);
+        }
+        let error = messages.recv().await.unwrap().unwrap_err();
+        assert!(error.contains("peer closed the connection"), "{error}");
+        assert!(!error.contains("app-server exited"));
+        server.await.unwrap();
+    }
 }
