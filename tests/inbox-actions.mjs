@@ -233,3 +233,4 @@ try{
 finally{db?.close();await browser?.close();await stop();for(const client of rpc.clients)client.terminate();proxy.closeAllConnections();await new Promise(done=>proxy.close(done));await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}
 
 await import('./inbox-dismiss.mjs');
+await import('./inbox-refresh.mjs');
