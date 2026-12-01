@@ -89,7 +89,7 @@ impl Hub {
             let agent=self.store.agent(&queued.target)?.context("Routed conversation is unavailable")?;
             let hub=self.clone();tokio::spawn(async move {
                 let _held=held;let target=Some(Target::new("you","local",&agent.id));
-                if let Err(error)=hub.run_turn(&agent,vec![TurnInput::text(queued.text)],None,target,None,Some((&receipt,"",false))).await {tracing::warn!(%error,"Internal Inbox route retained for retry");}
+                if let Err(error)=hub.run_turn(&agent,vec![TurnInput::text(queued.text)],None,target,None,Some((&receipt,"",false)),TurnOrigin::User).await {tracing::warn!(%error,"Internal Inbox route retained for retry");}
                 else if let Err(error)=hub.store.finish_inbox_route(&queued.request_id) {tracing::warn!(%error,"Internal Inbox route cleanup deferred");}
             });
         }Ok(())

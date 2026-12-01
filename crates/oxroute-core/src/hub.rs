@@ -83,6 +83,17 @@ pub enum Routing {
 /// Every one of them is held for a field read or a field write with no await
 /// in between, and the harness event pump touches them from a context where
 /// waiting on an async lock could park the only thread the runtime has.
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TurnOrigin {
+    #[default]
+    Unattributed,
+    User,
+    Automatic,
+    Event,
+    Coordination,
+}
+
 struct Live {
     session: String,
     turn_id: Mutex<Option<String>>,
@@ -113,6 +124,8 @@ struct Live {
     quiet: bool,
     automatic_check: AtomicBool,
     final_answer: AtomicBool,
+    result_delivered: AtomicBool,
+    origin: Mutex<TurnOrigin>,
 }
 
 impl Live {
@@ -138,6 +151,8 @@ impl Live {
             quiet,
             automatic_check: AtomicBool::new(false),
             final_answer: AtomicBool::new(false),
+            result_delivered: AtomicBool::new(false),
+            origin: Mutex::new(TurnOrigin::Unattributed),
         }
     }
 
@@ -585,6 +600,13 @@ impl Hub {
                 false,
             ));
             turn.automatic_check.store(self.store.get(&format!("check-turn:{}", turn.artifact_dir.display())).ok().flatten().is_some(), Ordering::SeqCst);
+            turn.result_delivered.store(self.store.get(&format!("turn-result:{}",turn.artifact_dir.display())).ok().flatten().is_some(),Ordering::SeqCst);
+            if let Ok(Some(value)) = self.store.get(&format!("turn-origin:{}", turn.artifact_dir.display())) {
+                match serde_json::from_str(&value) {
+                    Ok(origin) => *turn.origin.lock().unwrap() = origin,
+                    Err(error) => tracing::error!(%error,"could not decode retained turn origin"),
+                }
+            }
             turn.stopped.store(agent.stall_reason.as_deref() == Some("stopped"), Ordering::SeqCst);
             if !saved.turn_id.is_empty() {
                 turn.mark_ready(saved.turn_id);
@@ -620,7 +642,8 @@ impl Hub {
                     tokio::spawn(async move {
                         let lock = hub.lock_for(&agent.id).await;
                         let _held = lock.lock().await;
-                        if let Err(error) = hub.settle_turn(&agent, turn, harness).await {
+                        if let Err(error) = hub.settle_turn(&agent, turn.clone(), harness).await {
+                            hub.report_turn_failure(&agent, Some(&turn), None, TurnOrigin::Unattributed, &error).await;
                             tracing::error!(agent = agent.id, %error, "recovered turn failed");
                         }
                     });
@@ -1341,7 +1364,7 @@ impl Hub {
             }
             if queued {
                 hub.clone()
-                    .deliver_to(agent, inputs, None, target, reply_context, None)
+                    .deliver_to(agent, inputs, None, target, reply_context, None, TurnOrigin::User)
                     .await;
             } else {
                 hub.preempt_to(agent, inputs, target, reply_context).await;
@@ -1371,7 +1394,7 @@ impl Hub {
         let epoch = self.store.get(&format!("quiet-stop:{}", agent.id))?.unwrap_or_default();
         let target = self.home_target(&agent.id).await;
         self.clone()
-            .deliver_to(agent, vec![TurnInput::text(text)], None, target, None, Some(epoch))
+            .deliver_to(agent, vec![TurnInput::text(text)], None, target, None, Some(epoch), TurnOrigin::User)
             .await;
         Ok(())
     }
@@ -1918,7 +1941,7 @@ impl Hub {
             Some(s) if self.source(&s.source).is_some() => Some(self.signal_target(s)),
             _ => self.home_target(&agent.id).await,
         };
-        self.deliver_to(agent, inputs, signal, target, None, None).await;
+        self.deliver_to(agent, inputs, signal, target, None, None, TurnOrigin::User).await;
     }
 
     async fn deliver_to(
@@ -1929,6 +1952,7 @@ impl Hub {
         target: Option<Target>,
         reply_context: Option<String>,
         quiet_epoch: Option<String>,
+        origin: TurnOrigin,
     ) {
         let hub = self.clone();
         tokio::spawn(async move {
@@ -1942,22 +1966,10 @@ impl Hub {
                 }
             }
             if let Err(error) = hub
-                .run_turn(&agent, inputs, signal, target.clone(), reply_context, None)
+                .run_turn(&agent, inputs, signal, target.clone(), reply_context, None, origin)
                 .await
             {
                 tracing::error!(agent = agent.id, %error, "turn failed");
-                let _ = hub.store.stall_agent(&agent.id, "turn failed", now());
-                if let Some(target) = target {
-                    hub.say(&target, ERROR_REPLY).await;
-                }
-                hub.emit(Event::Sync);
-                hub.refresh_dashboard().await;
-                if let Ok(forks) = hub.store.task_forks() {
-                    if forks.iter().any(|(_, _, child)| child == &agent.id) {
-                        hub.record(&agent.id, EntryKind::Notice, &format!("Worker turn failed: {error}"), "task-worker-error", "");
-                        let _ = hub.notify_task_parent(&agent.id);
-                    }
-                }
             }
         });
     }
@@ -2014,16 +2026,11 @@ impl Hub {
                     target.clone(),
                     (!reply_context.is_empty()).then_some(reply_context),
                     None,
+                    TurnOrigin::User,
                 )
                 .await
             {
                 tracing::error!(agent = agent.id, %error, "turn failed");
-                let _ = hub.store.stall_agent(&agent.id, "turn failed", now());
-                if let Some(target) = target {
-                    hub.say(&target, ERROR_REPLY).await;
-                }
-                hub.emit(Event::Sync);
-                hub.refresh_dashboard().await;
             }
         });
     }
@@ -2051,7 +2058,7 @@ impl Hub {
             tokio::spawn(async move {
                 let _held=held;
                 let target=Some(Target::new("you","local",&agent.id));
-                if let Err(error)=hub.run_turn(&agent,vec![TurnInput::text(entry.text)],None,target,None,Some((&receipt,"",false))).await {
+                if let Err(error)=hub.run_turn(&agent,vec![TurnInput::text(entry.text)],None,target,None,Some((&receipt,"",false)),TurnOrigin::User).await {
                     tracing::warn!(%error,"Review feedback retained for retry");
                 } else if let Err(error)=hub.store.finish_review_feedback(&entry.request_id) {
                     tracing::warn!(%error,"Review feedback receipt cleanup deferred");
@@ -2070,10 +2077,68 @@ impl Hub {
         if self.store.get(receipt)?.is_some() { return Ok(()); }
         let agent = self.store.agent(agent_id)?.context("no such agent")?;
         let target = self.home_target(agent_id).await;
-        self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, Some((receipt, notice, false))).await
+        self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, Some((receipt, notice, false)), TurnOrigin::Event).await
     }
 
     async fn run_turn(
+        self: &Arc<Self>,
+        agent: &Agent,
+        inputs: Vec<TurnInput>,
+        signal: Option<Signal>,
+        target: Option<Target>,
+        reply_context: Option<String>,
+        receipt: Option<(&str, &str, bool)>,
+        origin: TurnOrigin,
+    ) -> Result<()> {
+        let mut live = None;
+        let stop_key=format!("quiet-stop:{}",agent.id);
+        let stop_epoch=self.store.get(&stop_key);
+        let result = self.start_turn(agent, inputs, signal, target.clone(), reply_context, receipt, origin, &mut live).await;
+        if let Err(error) = &result {
+            if live.is_none() {
+                if let (Ok(before),Ok(after))=(stop_epoch,self.store.get(&stop_key)) {
+                    if before!=after {return result;}
+                }
+            }
+            self.report_turn_failure(agent, live.as_deref(), target.as_ref(), origin, error).await;
+        }
+        result
+    }
+
+    async fn report_turn_failure(self: &Arc<Self>, agent: &Agent, turn: Option<&Live>, target: Option<&Target>, origin: TurnOrigin, error: &anyhow::Error) {
+        if turn.is_some_and(|turn| turn.stopped.load(Ordering::SeqCst)) { return; }
+        if turn.is_none() {let _=self.store.set_agent_status(&agent.id,AgentStatus::Stalled,now());}
+        let _ = self.store.stall_agent(&agent.id, "turn failed", now());
+        let (origin, delivered) = if let Some(turn) = turn {
+            let key = format!("turn-failure:{}", turn.artifact_dir.display());
+            match self.store.get(&key) {
+                Ok(Some(_)) => { self.emit(Event::Sync); return; },
+                Ok(None) => {},
+                Err(error) => tracing::error!(%error,"could not inspect turn failure receipt"),
+            }
+            if let Err(error) = self.store.set(&key, &error.to_string()) {
+                tracing::error!(%error,"could not retain turn failure receipt");
+            }
+            (*turn.origin.lock().unwrap(), turn.result_delivered.load(Ordering::SeqCst))
+        } else { (origin, false) };
+        let worker=self.store.task_forks().ok().is_some_and(|forks|forks.iter().any(|(_,_,child)|child==&agent.id));
+        if worker {
+            self.record(&agent.id, EntryKind::Notice, &format!("Worker turn failed: {error}"), "task-worker-error", "");
+            let _=self.notify_task_parent(&agent.id);
+        } else {
+            self.record(&agent.id, EntryKind::Notice, &format!("The turn failed: {error}"), "", "");
+        }
+        if !delivered {
+            if matches!(origin, TurnOrigin::User | TurnOrigin::Unattributed) {
+                let target = turn.and_then(|turn| turn.target.clone()).or_else(|| target.cloned());
+                if let Some(target) = target { self.say(&target, ERROR_REPLY).await; }
+            }
+        }
+        self.emit(Event::Sync);
+        self.refresh_dashboard().await;
+    }
+
+    async fn start_turn(
         self: &Arc<Self>,
         agent: &Agent,
         mut inputs: Vec<TurnInput>,
@@ -2081,6 +2146,8 @@ impl Hub {
         mut target: Option<Target>,
         mut reply_context: Option<String>,
         receipt: Option<(&str, &str, bool)>,
+        mut origin: TurnOrigin,
+        live: &mut Option<Arc<Live>>,
     ) -> Result<()> {
         let automatic = receipt.is_some_and(|(_, _, automatic)| automatic);
         if automatic && self.follow_ups.lock().await.contains_key(&agent.id) { return Ok(()); }
@@ -2335,6 +2402,7 @@ impl Hub {
         // while the runtime was opening. Its own waiter retains that request.
         if automatic && follow_ups.contains_key(&agent.id) { return Ok(()); }
         if let Some(pending) = follow_ups.remove(&agent.id) {
+            origin = TurnOrigin::User;
             if let Some(next) = pending.last().and_then(|item| item.target.clone()) {
                 target = Some(next);
             }
@@ -2371,6 +2439,9 @@ impl Hub {
             target.clone(),
             false,
         ));
+        *turn.origin.lock().unwrap() = origin;
+        self.store.set(&format!("turn-origin:{}", turn.artifact_dir.display()), &serde_json::to_string(&origin)?)?;
+        *live = Some(turn.clone());
         if receipt.is_some_and(|(_, _, automatic)| automatic) {
             turn.automatic_check.store(true, Ordering::SeqCst);
             self.store.set(&format!("check-turn:{}", turn.artifact_dir.display()), "true")?;
@@ -2431,8 +2502,7 @@ impl Hub {
             let answer = turn.answer.lock().unwrap().clone();
             match (status.as_str(), answer) {
                 ("completed", _) if turn.automatic_check.load(Ordering::SeqCst) && !turn.final_answer.load(Ordering::SeqCst) => Ok(Some(String::new())),
-                ("completed", Some(text)) if !text.is_empty() => Ok(Some(text)),
-                ("completed", _) if self.focus_agent_id()?.as_deref()==Some(&agent.id) => Ok(Some(String::new())),
+                ("completed", text) => Ok(Some(text.unwrap_or_default())),
                 (other, _) => Err(anyhow::anyhow!("the turn ended with {other}")),
             }
         };
@@ -2453,12 +2523,6 @@ impl Hub {
             Ok(None) => { self.finish_focus_turn(&agent.id, &turn, "stopped")?; return Ok(()); },
             Ok(Some(text)) => text,
             Err(error) => {
-                self.store.stall_agent(&agent.id, "turn failed", now())?;
-                self.emit(Event::Sync);
-                self.refresh_dashboard().await;
-                if let Some(target) = &target {
-                    self.say(target, ERROR_REPLY).await;
-                }
                 self.finish_focus_turn(&agent.id, &turn, "failed")?;
                 return Err(error);
             }
@@ -2493,6 +2557,10 @@ impl Hub {
                     }
                 }
             }
+        }
+        if !answer.is_empty() {
+            turn.result_delivered.store(true,Ordering::SeqCst);
+            if let Err(error)=self.store.set(&format!("turn-result:{}",turn.artifact_dir.display()),"true") {tracing::error!(%error,"could not retain result delivery marker");}
         }
         self.finish_focus_turn(&agent.id, &turn, "completed")?;
         self.emit(Event::TurnFinished {
@@ -2567,7 +2635,7 @@ impl Hub {
                 }
                 self.record(agent_id, EntryKind::Notice, "Continuing previously authorized work", "", "");
                 let target = self.home_target(agent_id).await;
-                self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, None).await?;
+                self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, None, TurnOrigin::Automatic).await?;
             }
         }
         Ok(())
@@ -2808,7 +2876,7 @@ impl Hub {
             "",
             "",
         );
-        self.deliver_to(agent, inputs, None, target, None, None).await;
+        self.deliver_to(agent, inputs, None, target, None, None, TurnOrigin::Automatic).await;
         })
     }
 
@@ -3922,6 +3990,7 @@ impl Hub {
                     None,
                     None,
                     None,
+                    TurnOrigin::User,
                 )
                 .await;
             agent
