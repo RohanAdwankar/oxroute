@@ -12,6 +12,31 @@ syntax without running the program. Separately verify host API availability.
 Check the complete assembled program again after edits, rather than only its
 fragments. Prefer straightforward statements and reuse validated scaffolding.
 
+For generated Node programs, use the internal checked-file runner instead of
+separate ad hoc check/execute commands:
+
+```sh
+node scripts/run-diagnostic.mjs PRIVATE_PROGRAM.mjs PRIVATE_DIRECTORY 65536 262144
+```
+
+The final arguments explicitly bound program bytes and captured bytes per phase.
+Use `.mjs` or `.cjs` to select Node's module mode. The runner creates an owner-only
+private snapshot, syntax-checks it with the current Node executable, verifies its
+bytes are unchanged, and executes that same file once only if the check succeeds.
+The current working directory and environment are inherited. Resolve imports and
+input files from verified absolute paths: the snapshot lives in its own directory.
+This runner executes Node programs; native host operations still run in their
+original host after their separate parse-only check.
+
+The bounded receipt names a subdirectory under `PRIVATE_DIRECTORY` containing the
+complete program, detailed receipt and private stdout/stderr logs. Raw logs never
+reach tool output. Excess log bytes are discarded and `outputComplete` becomes
+false; the process continues so output limits cannot interrupt an in-flight
+mutation. Its exit status is retained separately from capture completeness.
+Inspect/project private logs with the existing helper before emission. Incomplete
+capture is not a reason to replay an already executed mutation. The runner is an
+opt-in internal workflow, not a product command or a global execution interceptor.
+
 Import `projectDiagnostic` from `scripts/project-diagnostic.mjs` in Node. In a
 restricted orchestration runtime, load its self-contained function body from that
 maintained source into the caller; it requires no Node or browser globals.
