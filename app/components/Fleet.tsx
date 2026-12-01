@@ -92,7 +92,7 @@ export function Fleet({
 
   return (
     <section className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div ref={recommendationElement} className="flex h-[var(--bar)] shrink-0 items-center gap-3 border-b border-rule px-[var(--pane-x)]">
+      <div ref={recommendationElement} className="flex min-h-[var(--bar)] shrink-0 items-center gap-3 border-b border-rule px-[var(--pane-x)]">
         {routing ? (
           <>
             <span className="shrink-0 text-[12px] text-faint">Send this to</span>

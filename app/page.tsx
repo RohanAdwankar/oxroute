@@ -1115,6 +1115,7 @@ export default function Home() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.key === "Escape" && document.querySelector('[role="menu"],[role="dialog"]'))) return;
       if ((event.target as HTMLElement)?.closest?.("[data-terminal-pane]")) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const control = (event.target as Element)?.closest?.("button,a[href]");
@@ -1498,10 +1499,10 @@ export default function Home() {
         }}
       />
 
-      <div className="relative flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {inboxOpen ? (
           <>
-            <div className="shrink-0 overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
+            <div className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
                 items={inboxActions.items}
@@ -1757,7 +1758,7 @@ export default function Home() {
             >
               <span className="absolute inset-y-0 -left-[4px] w-[8px]" />
             </div>
-            <div data-task-pane className="flex min-h-0 shrink-0 flex-col overflow-hidden" style={{ width: taskWidth, maxWidth: "100vw" }}>
+            <div data-task-pane className="flex min-h-0 min-w-0 shrink flex-col overflow-hidden" style={{ width: taskWidth, maxWidth: "100vw" }}>
           <TaskPanel
             tasks={taskItems}
             rows={tasks} priorities={taskPriorities}

@@ -149,7 +149,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
         <Icon name="search" size={14} />
       </button>
       {open && <div role="dialog" aria-label="Session search" className="fixed top-[calc(var(--bar)+8px)] right-[5vw] left-[5vw] z-50 flex flex-col overflow-hidden border border-edge bg-card shadow-md">
-      <div className="flex h-[var(--cell)] shrink-0">
+      <div className="flex min-h-[var(--bar)] shrink-0">
       <div role="group" aria-label="Search mode" className="flex shrink-0 items-stretch text-[11px]">
         {([ ["context", "Conversation content", "text"], ["cards", "Card titles", "board"] ] as const).map(([value,label,icon]) => <button key={value} type="button" aria-label={label} title={label} aria-pressed={mode === value} onClick={() => changeMode(value)} className={`cursor-pointer px-3 ${mode === value ? "bg-band text-ink" : "text-faint"}`}><Icon name={icon} size={14} /></button>)}
       </div>

@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
 import { Icon } from "./Icon";
 import { carriesPane } from "../lib/pane-transfer";
+import {useMenuViewport} from "../lib/use-menu-viewport";
+import {textScale} from "../lib/keys";
 
 export function SessionTabs({ sessions, ids, active, onSelect, onClose, onDragStart, onDragEnd, onDrop, onDetach, onReorder, focusOpen, onFocus }: {
   sessions: { id: string; name: string }[];
@@ -21,16 +23,23 @@ export function SessionTabs({ sessions, ids, active, onSelect, onClose, onDragSt
   const dragging = useRef<string | null>(null);
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const selected = useRef<HTMLButtonElement>(null);
+  const strip=useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  useMenuViewport(menuRef,menu);
   useEffect(() => {
     if (!menu) return;
     const dismiss = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setMenu(null); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") {event.preventDefault();setMenu(null);} };
     window.addEventListener("pointerdown", dismiss); window.addEventListener("keydown", escape);
     return () => { window.removeEventListener("pointerdown", dismiss); window.removeEventListener("keydown", escape); };
   }, [menu]);
-  useEffect(() => { selected.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [active, ids, focusOpen]);
+  useEffect(()=>{
+    const reveal=()=>selected.current?.scrollIntoView({block:"nearest",inline:"nearest"});
+    reveal();const unsubscribe=textScale.subscribe(reveal),resize=new ResizeObserver(reveal);
+    if(strip.current)resize.observe(strip.current);
+    return()=>{unsubscribe();resize.disconnect();};
+  },[active,ids,focusOpen]);
   const tabs = [{ id: "focus", name: "Focus" }, ...ids.flatMap(id => sessions.find(session => session.id === id) ?? [])];
   const selectedId = focusOpen ? "focus" : active;
   const select = (id: string) => id === "focus" ? onFocus() : onSelect(id);
@@ -61,10 +70,10 @@ export function SessionTabs({ sessions, ids, active, onSelect, onClose, onDragSt
             select(tabs[next].id);
             event.currentTarget.closest('[role="tablist"]')?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next].focus();
           }}>{session.id === "focus" ? <Icon name="review" size={14} /> : session.name}</button>
-        {session.id !== "focus" && <button type="button" aria-label={`Close tab ${session.name}`} title="Close tab" className="cursor-pointer px-2 text-faint hover:text-ink"
-          onClick={() => onClose(session.id)}>×</button>}
+        {session.id !== "focus" && <button type="button" aria-label={`Close tab ${session.name}`} title="Close tab" className="flex cursor-pointer items-center justify-center px-2 text-faint hover:text-ink"
+          onClick={() => onClose(session.id)}><Icon name="close" size={12}/></button>}
       </div>);
-  return <nav aria-label="Session tabs" className="flex h-[var(--cell)] min-w-0 flex-1 overflow-hidden bg-card text-[12px]"
+  return <nav aria-label="Session tabs" className="flex min-h-[var(--bar)] min-w-0 flex-1 overflow-hidden bg-card text-[12px]"
     onDragOver={event => { if (carriesPane(event.dataTransfer)) { event.preventDefault(); event.dataTransfer.dropEffect = "move"; } }} onDrop={event => {
       if (!dragging.current) return onDrop(event);
       event.preventDefault(); event.stopPropagation();
@@ -72,7 +81,7 @@ export function SessionTabs({ sessions, ids, active, onSelect, onClose, onDragSt
     }}>
     <div role="tablist" aria-label="Sessions" className="flex min-w-0 flex-1 items-stretch">
       {renderTab(tabs[0],0)}
-      <div className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div ref={strip} className="flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {tabs.slice(1).map((session,index)=>renderTab(session,index+1))}
       </div>
     </div>

@@ -36,7 +36,8 @@ const proxy=createServer((req,res)=>{
 await new Promise(resolve=>proxy.listen(0,'127.0.0.1',resolve));
 const browser=await(process.env.TEST_BROWSER==='webkit'?webkit:chromium).launch(process.env.WEBKIT_EXECUTABLE?{executablePath:process.env.WEBKIT_EXECUTABLE}:{});
 try{
- const page=await browser.newPage({viewport:{width:1180,height:850}});
+ const page=await browser.newPage({viewport:{width:Number(process.env.TEST_WIDTH??1180),height:850}});
+ await page.addInitScript(value=>localStorage.setItem('oxroute.textScale',String(value)),Number(process.env.TEST_TEXT_SCALE??100));
  await page.addInitScript(()=>{localStorage.setItem('oxroute.tasks','true');sessionStorage.setItem('oxroute.windowTasks','false');localStorage.setItem('oxroute.taskWidth','590')});
  await page.goto(`http://127.0.0.1:${proxy.address().port}`);
  const row=text=>page.locator('[data-task-row]').filter({has:page.locator('[data-task-open]',{hasText:text})});
@@ -50,6 +51,7 @@ try{
  await approve().click({button:'right'});
  const menu=page.getByRole('menu',{name:'Task approval'});
  await menu.waitFor();
+ const menuBox=await menu.boundingBox(),viewport=page.viewportSize();assert.ok(menuBox.x>=-1&&menuBox.y>=-1&&menuBox.x+menuBox.width<=viewport.width+1&&menuBox.y+menuBox.height<=viewport.height+1,'Approval menu remains reachable at the selected reading size');
  assert.equal(await page.getByRole('dialog',{name:'Task options'}).count(),0,'The row context menu must not open underneath');
  await page.keyboard.press('Escape');await menu.waitFor({state:'hidden'});
  assert.equal(attempts,0);

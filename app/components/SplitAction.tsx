@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Icon, type IconName } from "./Icon";
+import {useMenuViewport} from "../lib/use-menu-viewport";
 
 /**
  * A square that does one thing, with a chevron for the other ways to do it.
@@ -38,6 +39,8 @@ export function SplitAction({
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const menuRef=useRef<HTMLDivElement>(null);
+  useMenuViewport(menuRef,open);
 
   useEffect(() => {
     if (!open) return;
@@ -45,7 +48,7 @@ export function SplitAction({
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape") {event.preventDefault();setOpen(false);}
     };
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", escape);
@@ -87,6 +90,7 @@ export function SplitAction({
       )}
       {open && (
         <div
+          ref={menuRef}
           role="menu"
           className={[
             "absolute z-30 min-w-max border border-rule bg-card p-1 shadow-[0_8px_24px_rgba(33,29,25,0.12)]",

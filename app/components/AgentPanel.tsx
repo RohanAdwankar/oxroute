@@ -5,7 +5,7 @@ import { memo, useContext, useCallback, useEffect, useLayoutEffect, useMemo, use
 import {useRecommendationExposure} from "../lib/recommendation-exposure";
 import { api } from "../lib/api";
 import { clock, since } from "../lib/format";
-import { isTyping } from "../lib/keys";
+import { isTyping,textScale } from "../lib/keys";
 import type { AgentView, BackendInfo, DiagramEdit, Entry, EntryKind, ModelInfo, TaskItem, QuoteAnchor, QuoteThread } from "../lib/types";
 import { DiagramComposer } from "./composer/DiagramComposer";
 import { Attachments } from "./composer/Attachments";
@@ -510,14 +510,16 @@ export function AgentPanel({
   useEffect(() => {
     const input = composer.current;
     if (!input) return;
-    input.style.height = "0px";
-    const floor = Number.parseInt(
-      getComputedStyle(document.documentElement).getPropertyValue("--cell"),
-      10,
-    );
-    input.style.height = `${Math.max(floor || 34, Math.min(input.scrollHeight, 160))}px`;
-    input.style.overflowY = input.scrollHeight > 160 ? "auto" : "hidden";
-    pin();
+    const resize=()=>{
+      input.style.height="0px";
+      input.style.height=`${Math.min(input.scrollHeight,160)}px`;
+      input.style.overflowY=input.scrollHeight>160?"auto":"hidden";
+      pin();
+    };
+    resize();const unsubscribe=textScale.subscribe(resize);let width=-1,frame=0;
+    const observer=new ResizeObserver(([entry])=>{if(entry.contentRect.width!==width){width=entry.contentRect.width;cancelAnimationFrame(frame);frame=requestAnimationFrame(resize);}});
+    observer.observe(input);
+    return()=>{unsubscribe();observer.disconnect();cancelAnimationFrame(frame);};
   }, [draft, diffs, pictures.uploads, pictures.error, pin]);
 
   /// Deliveries already explicitly requested, including idle sends and queued work.
@@ -764,7 +766,7 @@ export function AgentPanel({
           space to say what it already said. */}
       {/* Nothing here overflows -- the parts that could truncate themselves --
           and a menu dropping out of a button needs to be allowed out. */}
-      <div data-pane-header className="relative z-20 flex h-[var(--bar)] shrink-0 items-center gap-x-[10px] border-b border-rule pl-3">
+      <div data-pane-header className="relative z-20 flex min-h-[var(--bar)] shrink-0 flex-wrap items-center gap-x-[10px] gap-y-1 border-b border-rule py-1 pl-3">
         {paneHandle}
         <button
           type="button"
@@ -842,7 +844,7 @@ export function AgentPanel({
           · {view.delivery}
         </span>
 
-        <span className="flex max-w-[45%] shrink items-center overflow-hidden">
+        <span className="flex max-w-[45%] shrink-0 items-center overflow-hidden">
           <TagEditor
             tags={tags}
             known={knownTags}
@@ -853,7 +855,7 @@ export function AgentPanel({
         </span>
 
 
-        <span className="flex shrink-0 items-stretch self-stretch border-l border-rule">
+        <span className="flex shrink-0 items-center self-stretch border-l border-rule">
         {agent.permalink && (
           <a
             href={agent.permalink}
