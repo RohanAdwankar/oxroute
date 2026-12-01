@@ -9,7 +9,9 @@ import {projectDiagnostic} from './project-diagnostic.mjs';
 export async function runDiagnostic(file,directory,{programBytes,outputBytes}) {
  for(const budget of [programBytes,outputBytes])if(!Number.isSafeInteger(budget)||budget<1)throw Error('Invalid execution budget');
  const extension=extname(file);
- if(!['.mjs','.cjs'].includes(extension))throw Error('Choose explicit Node module mode with .mjs or .cjs');
+ const runtime=extension==='.sh'?'/bin/bash':process.execPath;
+ const checkFlag=extension==='.sh'?'-n':'--check';
+ if(!['.mjs','.cjs','.sh'].includes(extension))throw Error('Choose explicit .mjs, .cjs or .sh runtime mode');
  if((await stat(file)).size>programBytes)throw Error('Program exceeds budget');
  const program=await readFile(file);
  if(program.length>programBytes)throw Error('Program exceeds budget');
@@ -25,7 +27,7 @@ export async function runDiagnostic(file,directory,{programBytes,outputBytes}) {
   let captured=0,total=0;
   try {
    return await new Promise((done,reject)=>{
-    const child=spawn(process.execPath,args,{stdio:['ignore','pipe','pipe']});
+    const child=spawn(runtime,args,{stdio:['ignore','pipe','pipe']});
     [child.stdout,child.stderr].forEach((stream,index)=>stream.on('data',chunk=>{
      total+=chunk.length;
      const keep=Math.min(chunk.length,outputBytes-captured);
@@ -36,8 +38,8 @@ export async function runDiagnostic(file,directory,{programBytes,outputBytes}) {
    });
   } finally {handles.forEach(handle=>closeSync(handle));}
  };
- const check=await run('check',['--check',snapshot]);
- const receipt={snapshot,sha256:identity,runtime:process.execPath,module:extension,check,execution:null};
+ const check=await run('check',[checkFlag,snapshot]);
+ const receipt={snapshot,sha256:identity,runtime,module:extension,check,execution:null};
  if(check.exitCode===0){
   if(digest(await readFile(snapshot))!==identity)throw Error('Checked program changed');
   receipt.execution=await run('execution',[snapshot]);

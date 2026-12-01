@@ -1,8 +1,11 @@
 # Diagnostic Output
 
-Keep the raw response private. Inspect bounded schema metadata first, then select
-needed scalar values from one decoded representation. A short sibling text block
-does not bound a structured object. Use explicit keys and collection limits.
+Keep HTTP and native responses private before any tool stdout, including inside
+shell wrappers. Inspect the exact nested schema and collection counts first,
+then select needed rows and scalar fields from one decoded representation.
+Selecting a parent map also selects all its descendants. A short sibling text
+block does not bound a structured object. Apply explicit collection and complete
+serialized-byte budgets to the selected output, not a transport token cap.
 
 Before preparing a private input replacement, inspect destination existence and
 current contents. Represent an existing-path replacement as one update; never
@@ -21,26 +24,31 @@ syntax without running the program. Separately verify host API availability.
 Check the complete assembled program again after edits, rather than only its
 fragments. Prefer straightforward statements and reuse validated scaffolding.
 
-For generated Node programs, use the internal checked-file runner instead of
-separate ad hoc check/execute commands:
+For generated Node programs and Bash wrappers, use the internal checked-file
+runner instead of separate ad hoc check/execute commands:
 
 ```sh
 node scripts/run-diagnostic.mjs PRIVATE_PROGRAM.mjs PRIVATE_DIRECTORY 65536 262144
 ```
 
 The final arguments explicitly bound program bytes and captured bytes per phase.
-Use `.mjs` or `.cjs` to select Node's module mode. The runner creates an owner-only
-private snapshot, syntax-checks it with the current Node executable, verifies its
-bytes are unchanged, and executes that same file once only if the check succeeds.
+Use `.mjs` or `.cjs` for Node module mode, or `.sh` for Bash (`bash -n`). The
+runner creates an owner-only private snapshot, checks it with its selected
+runtime, verifies its bytes are unchanged, and executes that same file once only
+if the check succeeds.
 The current working directory and environment are inherited. Resolve imports and
 input files from verified absolute paths: the snapshot lives in its own directory.
-This runner executes Node programs; native host operations still run in their
-original host after their separate parse-only check.
+This runner executes Node or Bash programs; native host operations still run in
+their original host after their separate parse-only check.
 
 The bounded receipt names a subdirectory under `PRIVATE_DIRECTORY` containing the
 complete program, detailed receipt and private stdout/stderr logs. Raw logs never
-reach tool output. Excess log bytes are discarded and `outputComplete` becomes
-false; the process continues so output limits cannot interrupt an in-flight
+reach tool output. HTTP wrappers should capture bodies with `curl -o` into
+execution-owned private files, verify transport/HTTP status and expected content
+before parsing, then use the existing projection helper; apply the same private
+capture to error bodies. Use a fresh private capture directory per execution on
+storage with verified free capacity, rather than shared temporary filenames.
+Excess log bytes are discarded and `outputComplete` becomes false; the process continues so output limits cannot interrupt an in-flight
 mutation. Its exit status is retained separately from capture completeness.
 Inspect/project private logs with the existing helper before emission. Incomplete
 capture is not a reason to replay an already executed mutation. The runner is an
