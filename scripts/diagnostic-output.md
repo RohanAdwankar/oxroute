@@ -1,0 +1,42 @@
+# Diagnostic Output
+
+Keep the raw response private. Inspect bounded schema metadata first, then select
+needed scalar values from one decoded representation. A short sibling text block
+does not bound a structured object. Use explicit keys and collection limits.
+
+Import `projectDiagnostic` from `scripts/project-diagnostic.mjs` in Node. In a
+restricted orchestration runtime, load its self-contained function body from that
+maintained source into the caller; it requires no Node or browser globals. Retain
+raw native results in the runtime's private store and use a later call for values.
+
+```js
+const shape = projectDiagnostic(raw, value => ({
+  structured: typeof value.structuredContent,
+  contentCount: Array.isArray(value.content) ? value.content.length : 0,
+}), {bytes: 1000, items: 10});
+text(shape);
+```
+
+After inspecting the actual schema, decode one representation once and supply an
+explicit selector for that schema. Combine every intended diagnostic value into
+one projection and call `text()` only after `projectDiagnostic` returns. The
+function checks nested array/map cardinality and the complete serialized UTF-8
+size before returning any output. Keep recursive tool content and binary payloads
+out of the selection. Preserve requested artifact delivery separately.
+
+For shell searches, capture `rg --json` to a private file before printing anything.
+Convert its JSON lines privately to a JSON array, inspect bounded field metadata,
+then run the same file selector helper with explicit byte/cardinality budgets:
+
+```sh
+node scripts/project-diagnostic.mjs PRIVATE_JSON 'EXPLICIT_JQ_SELECTOR' 4000 20
+```
+
+Select filenames and line numbers before reading matching content. A match count
+or short neighboring line does not bound a long matching line. If a selected
+whole line exceeds the budget, select a smaller relevant field or use a separate
+bounded source read. Rejected emissions produce no partial source output.
+
+This is a reusable caller preflight, not a global tool-transport interceptor.
+Callers must route their complete intended text emission through it. Provider
+access, source exclusions and ordinary artifact delivery remain unchanged.
