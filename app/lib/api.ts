@@ -1,6 +1,7 @@
 "use client";
 
 import { recordClientFailure } from "./client-failures";
+import type {DetailView,DetailMutation} from "./presentation";
 
 import type { DiffQuote } from "./drafts";
 
@@ -79,6 +80,8 @@ async function agentPost<T>(agent: string, path: string, payload: unknown) {
 }
 
 export const api = {
+  presentation:()=>call<DetailView>("/api/settings"),
+  changePresentation:(mutation:DetailMutation)=>post<DetailView>("/api/settings",mutation),
   openFocus: () => post<Agent>("/api/focus/agent", {}),
   finishFocusBatch: (entryId: number, agentIds: string[]) => post<{queued:boolean}>("/api/focus/batches", {entryId,agentIds}),
   focus: (signal?: AbortSignal) => call<FocusData>("/api/focus", {signal}),

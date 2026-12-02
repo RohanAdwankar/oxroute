@@ -167,6 +167,7 @@ export interface TaskNote {
 }
 
 export interface Snapshot {
+  presentation?:import("./presentation").DetailState;
   reviews?: Record<string, string[]>;
   mode: Mode;
   nextActionMode: Mode;

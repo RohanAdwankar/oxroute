@@ -191,8 +191,6 @@ export const minimumPaneScale = {
 export const terminalFontScale = choice("oxroute.terminalFontScale", "terminalFontScale", ["100", ...Array.from({ length: 176 }, (_, index) => String(index + 25))]);
 
 /** Whether the call an agent is making right now stays in view. */
-export type Verbose = "off" | "on";
-export const verbose = choice<Verbose>("oxroute.verbose", "verbose", ["off", "on"]);
 
 /** Paper or ink: the same palette, read the other way round. */
 export type Theme = "light" | "dark";

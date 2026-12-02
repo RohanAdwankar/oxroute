@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fixturePresentation} from './fixture-state.mjs';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {chromium,webkit} from 'playwright';
 const base=process.env.TEST_URL||'http://127.0.0.1:3939';
@@ -29,6 +30,7 @@ try{
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname,json=value=>route.fulfill({json:value});
   if(path==='/api/version')return route.continue();
+  if(path==='/api/settings')return json(fixturePresentation);
   if(request.method()!=='GET'){writes.push(path);return json({});}
   if(path==='/api/state')return json({mode:'ask',agents:[agent,source],archived:[],messages:{},tasks:[],taskNotes:[],inbox:[],paneLinks:{},quoteThreads:[],tags:{},boards:[],sources:[],models:[],backends:[]});
   if(path==='/api/terminals'||path==='/api/browsers')return json([]);

@@ -4,7 +4,8 @@ import type { Mode, Snapshot } from "../lib/types";
 import { Icon, type IconName } from "./Icon";
 import { Search } from "./Search";
 import { SplitAction } from "./SplitAction";
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext,useEffect, useState, type ReactNode } from "react";
+import {DetailContext} from "../lib/presentation";
 
 /** Global input routing and next-action continuation are independent. */
 export function Chrome({
@@ -48,6 +49,7 @@ export function Chrome({
   panes?: ReactNode;
   tabs?: ReactNode;
 }) {
+  const minimal=useContext(DetailContext).navigation==="focus";
   const [scale, setScale] = useState(1);
   useEffect(() => {
     const update = () => {
@@ -64,7 +66,7 @@ export function Chrome({
   }, [scaleKey]);
   return (
     <header data-app-header style={{ zoom: scale }} className="flex min-h-[var(--bar)] shrink-0 flex-wrap items-center border-b border-rule bg-card">
-      <div className="flex items-stretch" role="group" aria-label="Input routing">
+      {!minimal&&<><div className="flex items-stretch" role="group" aria-label="Input routing">
         <ModeButton
           label="Ask me before routing inputs"
           icon="ask"
@@ -91,11 +93,11 @@ export function Chrome({
         label="Show or hide the inbox"
         icon="inbox"
       />
-      <Cell onClick={onTasks} pressed={tasksOpen} label="Show or hide tasks" icon="tasks" />
+      <Cell onClick={onTasks} pressed={tasksOpen} label="Show or hide tasks" icon="tasks" /></>}
       <Cell onClick={onSettings} label="Settings" icon="settings" />
-      {panes}
+      {!minimal&&panes}
 
-      <nav className="flex items-stretch" aria-label="boards">
+      {!minimal&&<><nav className="flex items-stretch" aria-label="boards">
         <Cell
           onClick={() => onBoard(null)}
           pressed={activeBoard === null}
@@ -106,7 +108,7 @@ export function Chrome({
         <Cell onClick={onNewAgent} label="New agent" icon="plus" />
       </nav>
 
-      <Search cards={[...snapshot.agents, ...snapshot.archived]} onVisibility={onSearchVisibility} onOpen={onSearchOpen} onContinue={onSearchContinue} />
+      <Search cards={[...snapshot.agents, ...snapshot.archived]} onVisibility={onSearchVisibility} onOpen={onSearchOpen} onContinue={onSearchContinue} /></>}
 
       <div className="flex min-w-0 flex-1 basis-48 items-stretch">{tabs}</div>
 
