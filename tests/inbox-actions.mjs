@@ -271,7 +271,10 @@ try{
   const routingText=Array.from({length:48},(_,i)=>`Observation ${i+1}: retain the complete source and its chronology.`).join('\n');
   const routingSource=await post('/api/signal',{source:'outlook-inbox',conversation:'layout-account',threadKey:'layout-source',label:'Routing source',text:routingText});
   await page.goto(`${web}/?agent=${owner.id}`);
+  await page.setViewportSize({width:1280,height:400});
   const retainedComposer=page.locator('[data-agent-panel] [data-composer]');await retainedComposer.waitFor();await retainedComposer.fill('Retained routing draft');
+  const retainedTranscript=page.locator('[data-agent-panel] [data-transcript]');
+  await retainedTranscript.evaluate(node=>node.scrollTop=75);const savedTranscriptScroll=await retainedTranscript.evaluate(node=>node.scrollTop);assert.ok(savedTranscriptScroll>0,'Fixture conversation must overflow before testing reading position');
   if(!await page.locator('[data-task-pane]').isVisible())await page.getByRole('button',{name:'Show or hide tasks',exact:true}).click();
   const routingRow=page.locator('[data-inbox-item]').filter({has:page.getByText('Routing source',{exact:true})});
   if(!await routingRow.isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
@@ -302,10 +305,11 @@ try{
     for(const control of await destinations.locator('footer button,footer select').all()){await control.scrollIntoViewIfNeeded();const bounds=await control.boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Send, new conversation, model and discard controls remain reachable');}
     if(process.env.INBOX_SCREENSHOTS)await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'routing-'+width+'-'+zoom+'.png'),clip:{x:0,y:0,...viewport},captureBeyondViewport:false});
   }
-  await page.setViewportSize({width:1280,height:900});await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await page.setViewportSize({width:1280,height:400});await cdp.send('Emulation.clearDeviceMetricsOverride');
   await destinations.getByRole('button',{name:'Exit routing',exact:true}).focus();await page.keyboard.press('Escape');await retainedComposer.waitFor({state:'visible'});
   assert.equal(page.url(),savedUrl);assert.equal(await retainedComposer.inputValue(),'Retained routing draft');assert.equal(await page.locator('[data-task-pane]').evaluate(node=>node.style.width),savedTaskWidth);
   assert.equal(await page.locator('[data-inbox-scroll]').evaluate(node=>node.scrollTop),savedScroll,'Escape restores the original source scroll');
+  assert.equal(await retainedTranscript.evaluate(node=>node.scrollTop),savedTranscriptScroll,'Escape restores the conversation reading position');
   assert.deepEqual(await read('/api/settings'),savedPreferences,'Temporary routing leaves personal settings unchanged');
   assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n,humanBeforeRouting,'Opening and cancelling routing cannot submit a source');
   holdOwner=false;for(const [id,session] of sessions)if(session.turn.status==='inProgress')finish(id);
