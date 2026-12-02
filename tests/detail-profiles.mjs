@@ -74,6 +74,9 @@ try{
    assert.equal(await page.locator('time[data-time-visible="true"]').count(),0);
    const disclosure=page.locator('[data-message-activity] summary').first();await disclosure.click();await page.getByText('Recorded local evidence',{exact:true}).first().waitFor();await disclosure.click();
    assert.ok(await page.locator('[data-message-activity] .working-bubbles').count(),'Working bubbles stay attached to the message');
+   await page.getByRole('button',{name:'Settings',exact:true}).focus();await page.keyboard.press('Escape');
+   await until(async()=>await page.locator('[data-composer]').count()===1&&await page.locator('[data-pane-title]').innerText()==='Focus','Minimum navigation returns to Focus when leaving a source');
+   for(const direction of ['h','l']){await page.getByRole('button',{name:'Settings',exact:true}).focus();await page.keyboard.press(direction);await page.keyboard.press('i');await until(async()=>await page.locator('[data-pane-active="true"]').getAttribute('data-pane-mode')==='reading','Column shortcuts retain the visible pane reading controls');await page.keyboard.press('Escape');}
   }
   if(profile==='maximum'){
    const sidebar=page.getByRole('complementary',{name:'Working agents',exact:true});await sidebar.waitFor();

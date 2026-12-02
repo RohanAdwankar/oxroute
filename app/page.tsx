@@ -420,15 +420,16 @@ export default function Home() {
     window.history.replaceState(null, "", url);
   };
 
-  const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;url:string}|null>(null);
+  const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;focus:Column;routing:string|null;ticked:Set<string>;url:string}|null>(null);
   useEffect(()=>{
     if(detail.values.navigation==="focus"){
-      detailReturn.current={open,panes,focusOpen,entry:focusEntry,url:window.location.href};
+      detailReturn.current={open,panes,focusOpen,entry:focusEntry,focus,routing,ticked:new Set(ticked),url:window.location.href};
+      setRouting(null);setTicked(new Set());
       setOpen(null);setPanes([]);setFocusEntry(null);setFocusOpen(true);setFocus("fleet");
       const url=new URL(window.location.href);url.searchParams.set("view","focus");url.searchParams.delete("agent");url.searchParams.delete("entry");window.history.replaceState(null,"",url);
     }else if(detailReturn.current){
       const previous=detailReturn.current;detailReturn.current=null;
-      setOpen(previous.open);setPanes(previous.panes);setFocusOpen(previous.focusOpen);setFocusEntry(previous.entry);window.history.replaceState(null,"",previous.url);
+      setOpen(previous.open);setPanes(previous.panes);setFocusOpen(previous.focusOpen);setFocusEntry(previous.entry);setFocus(previous.focus);setRouting(previous.routing);setTicked(previous.ticked);window.history.replaceState(null,"",previous.url);
     }
     // Switching presentation preserves the prior source and pane arrangement.
     // Source links remain usable while navigation is concealed.
@@ -1200,7 +1201,8 @@ export default function Home() {
       // column you step into opens, because a column you cannot see is not
       // somewhere you can be.
       const step = (delta: number) => {
-        const next = COLUMNS[Math.min(Math.max(COLUMNS.indexOf(focus) + delta, 0), COLUMNS.length - 1)];
+        const columns:readonly Column[]=detail.values.navigation==="focus"?["fleet"]:COLUMNS;
+        const next = columns[Math.min(Math.max(columns.indexOf(focus) + delta, 0), columns.length - 1)];
         if (next === "inbox") setInboxVisible(true);
         if (next === "tasks") showTasks(true);
         setFocus(next);
@@ -1279,6 +1281,7 @@ export default function Home() {
         case "Escape":
           stop();
           if(focusOpen&&decisionId){chooseDecision(null);return;}
+          if(detail.values.navigation==="focus")return showFocus();
           if (open || focusOpen) return showAgent(null);
           clearRouting();
           return setFocus("inbox");
@@ -1573,7 +1576,7 @@ export default function Home() {
           <PaneWorkspace key={open} workspace={open} ids={panes} revision={paneRevision}
             onDragStart={(event, id) => transfer.start(event, open, id, tabLayout(open))} onDragEnd={transfer.end}
             onDock={(event, id, edge) => transfer.drop(event, { kind: "pane", id, edge })} onDetach={id => transfer.detach(open, id, tabLayout(open))}
-            mergeTargets={[...snapshot.agents, ...snapshot.archived]} onMerge={(source, target, archive) => void mergeInto(source, target, archive)} keyboard={vim && focus === "fleet" && !selected} onActivate={() => setFocus("fleet")} onCustomize={() => { customPanes.current = true; }} onClose={id => focusOpen?showAgent(null):choosePanes(panes.filter(pane => pane !== id))}>
+            mergeTargets={[...snapshot.agents, ...snapshot.archived]} onMerge={(source, target, archive) => void mergeInto(source, target, archive)} keyboard={vim && focus === "fleet" && !selected} onActivate={() => setFocus("fleet")} onCustomize={() => { customPanes.current = true; }} onClose={id => focusOpen?(detail.values.navigation==="focus"?showFocus():showAgent(null)):choosePanes(panes.filter(pane => pane !== id))}>
             {(id, index, paneHandle) => {
               if (id.startsWith("browser_")) return <BrowserPane id={id} handle={paneHandle} onEnd={() => { setBrowsers(current => current.filter(browser => browser.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
               if (id.startsWith("terminal_")) return <TerminalPane id={id} handle={paneHandle} agents={[...snapshot.agents, ...snapshot.archived]} onEnd={() => { setTerminals(current => current.filter(terminal => terminal.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
@@ -1617,7 +1620,7 @@ export default function Home() {
                         }
                       }
                       busy={busy}
-                      onBack={() => showAgent(null)}
+                      onBack={detail.values.navigation==="focus"?showFocus:() => showAgent(null)}
                       onSay={(text, images, queued, diffs, requestId) => sendMessage(id, text, images, queued, diffs, requestId)}
                       onTask={(text, images) => file(text, images, id)}
                       correcting={correcting?.agentId === id ? correcting : null}
