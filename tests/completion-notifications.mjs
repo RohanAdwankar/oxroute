@@ -111,7 +111,20 @@ try {
  assert.equal((await call({...completed,requestId:crypto.randomUUID(),outcomeId:'another-outcome'})).isError,true,'Stopped Focus cannot publish new autonomous updates');
  if(process.env.TEST_URL){
   const {chromium}=await import('playwright'),browser=await chromium.launch();
-  try{const page=await browser.newPage({viewport:{width:1280,height:1000}});await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});await page.route('**/api/**',async route=>{const request=route.request(),url=new URL(request.url());if(url.pathname==='/api/version')return route.continue();if(request.method()!=='GET')return route.fulfill({json:[]});return route.fulfill({response:await page.request.get(base+url.pathname+url.search,{headers:request.headers()})});});await page.goto(`${process.env.TEST_URL}/?agent=${focus.id}`);await page.locator(`[data-entry="${freshReceipt.entryId}"]`).waitFor();assert.equal(await page.locator(`[data-entry="${receipt.entryId}"]`).count(),1);if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});}finally{await browser.close();}
+  const page=await browser.newPage({viewport:{width:1280,height:1000}});
+  try{
+   await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});
+   await page.route('**/api/**',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(url.pathname==='/api/version')return route.continue();
+    if(request.method()!=='GET')return route.fulfill({json:[]});
+    return route.fulfill({response:await page.request.get(base+url.pathname+url.search,{headers:request.headers()})});
+   });
+   await page.goto(`${process.env.TEST_URL}/?agent=${focus.id}`);
+   await page.locator(`[data-entry="${freshReceipt.entryId}"]`).waitFor();
+   assert.equal(await page.locator(`[data-entry="${receipt.entryId}"]`).count(),1);
+   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
+  }finally{await page.unrouteAll({behavior:'wait'});await browser.close();}
  }
  await stop();runtimeBinary=process.env.TEST_DAEMON;daemon=start();await healthy();assert.deepEqual((await call(duplicate)).structuredContent,receipt,'Visible publication receipts survive restart');
  assert.equal((await visible()).length,1);
