@@ -26,7 +26,7 @@ export function Attachments({
   const [editing, setEditing] = useState<Upload | null>(null);
   return (
     <>
-      {editing && <DraftImageReview file={editing.file} url={editing.preview} close={() => setEditing(null)} apply={(file, text) => {onReplace(editing, file); if (text) onNote(text);}} />}
+      {editing && <DraftImageReview file={editing.file} url={editing.preview} close={() => setEditing(null)} apply={(file, text) => {if (file !== editing.file) onReplace(editing, file); if (text) onNote(text);}} />}
       {dragging && (
         <p className="px-[var(--pane-x)] pt-[6px] text-[11px] text-drop">Drop files to attach</p>
       )}

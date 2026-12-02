@@ -9,6 +9,11 @@ export const FileReviews = createContext<((url: string) => void) | null>(null);
 const imageExtensions = ["png", "jpg", "jpeg", "gif", "webp", "svg"];
 const extensions = new Set([...imageExtensions, "pdf", "pptx", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "log", "rs", "py", "js", "ts", "tsx", "html", "css", "sh", "toml", "xml"]);
 export function savedReview(url: string) {return url.startsWith("/api/agents/") && url.split("/").length === 6 && url.split("/")[4] === "file-reviews";}
+function imageReview(url: string) {
+  const parts = url.split("/");
+  const review = parts.slice(0, 6).join("/");
+  return parts.length === 8 && parts[6] === "pages" && parts[7] === "1" && savedReview(review) ? review : "";
+}
 function fileLocation(url: string, base = "http://localhost") {
   try {
     const parsed = new URL(url, base);
@@ -17,6 +22,7 @@ function fileLocation(url: string, base = "http://localhost") {
   } catch { return null; }
 }
 export function reviewable(url: string) {
+  if (imageReview(url)) return true;
   const location = fileLocation(url);
   return !!location && (location.parsed.pathname === "/api/artifacts" || location.parsed.pathname.startsWith("/api/attachments/")) &&
     extensions.has(location.file.split(".").at(-1)?.toLowerCase() ?? "");
@@ -110,7 +116,8 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
     if (!locationInfo) { setError("Could not open that file URL."); return; }
     const {parsed, file} = locationInfo, attachment = parsed.pathname.startsWith("/api/attachments/");
     const path = attachment ? file.slice("/api/attachments/".length) : parsed.searchParams.get("path");
-    response<Review>(savedReview(url) ? fetch(url, {signal: controller.signal}) : fetch(`/api/agents/${encodeURIComponent(agent)}/file-reviews`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({path, attachment}), signal: controller.signal})).then(value => {
+    const existing = savedReview(url) ? url : imageReview(url);
+    response<Review>(existing ? fetch(existing, {signal: controller.signal}) : fetch(`/api/agents/${encodeURIComponent(agent)}/file-reviews`, {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({path, attachment}), signal: controller.signal})).then(value => {
       let draft: {notes: Annotation[]; text: string} | null = null;
       try {draft = JSON.parse(sessionStorage.getItem(`oxroute.fileReview.${value.id}`) ?? "null");} catch {}
       setReview(value); setNotes(draft?.notes ?? value.annotations); setText(draft?.text ?? value.feedback);
@@ -128,7 +135,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
     return () => document.removeEventListener("keydown", escape, true);
   }, [menu, typing, close]);
   const originalName = fileLocation(url)?.file.split("/").at(-1) ?? "";
-  const previewImage = reviewable(url) && imageExtensions.includes(originalName.split(".").at(-1)?.toLowerCase() ?? "");
+  const previewImage = !!imageReview(url) || reviewable(url) && imageExtensions.includes(originalName.split(".").at(-1)?.toLowerCase() ?? "");
   const isImage = review ? imageExtensions.includes(review.extension) : previewImage;
   const pageNotes = notes.filter(note => note.page === page);
   const point = useCallback((event: {clientX: number; clientY: number}): Point => {
@@ -186,7 +193,10 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
     try {
       const form = new FormData();
       form.append("decision", JSON.stringify({status, text, annotations: notes, requestId: requestId.current}));
-      for (const number of new Set(isImage ? [1] : notes.map(note => note.page).filter(Boolean))) {
+      const marked = notes.some(note => note.region || note.strokes.length || note.labels?.length);
+      const feedback = [text, ...notes.flatMap((note,index) => note.comment?.trim() ? [`Selection ${index+1}: ${note.comment}`] : [])].filter(part => part.trim()).join("\n\n");
+      if (local && !marked) {local.apply(local.file, feedback); close(); return;}
+      for (const number of new Set(isImage ? marked ? [1] : [] : notes.map(note => note.page).filter(Boolean))) {
         const picture = new Image(); picture.src = local ? url : `${base}/pages/${number}`; await picture.decode();
         const canvas = document.createElement("canvas"); canvas.width = picture.naturalWidth; canvas.height = picture.naturalHeight;
         const context = canvas.getContext("2d")!; context.drawImage(picture, 0, 0); context.strokeStyle = MARKUP_INK; context.lineWidth = 3;
@@ -201,7 +211,6 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
         const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error("Could not capture annotation")), "image/png"));
         if (local) {
           const name = local.file.name, dot = name.lastIndexOf(".");
-          const feedback = [text, ...notes.flatMap((note,index) => note.comment?.trim() ? [`Selection ${index+1}: ${note.comment}`] : [])].filter(part => part.trim()).join("\n\n");
           local.apply(new File([blob], `${dot > 0 ? name.slice(0,dot) : name}-annotated.png`, {type:"image/png"}), feedback);
           close(); return;
         }
