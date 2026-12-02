@@ -1,6 +1,6 @@
 "use client";
 
-import {createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode, type ImgHTMLAttributes} from "react";
+import {createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type ImgHTMLAttributes} from "react";
 import {createPortal} from "react-dom";
 import {Icon} from "./Icon";
 import {MarkupTools, MarkupInput, MARKUP_INK, MARKUP_DEFAULT, type MarkupStyle, type MarkupTool} from "./MarkupTools";
@@ -75,6 +75,27 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
   const [menu, setMenu] = useState<{x: number; y: number; quote: string} | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
+  const manualHeight = useRef(0), fittedHeight = useRef(0);
+  useLayoutEffect(() => {
+    const editor = field.current, pane = editor?.parentElement, layout = pane?.parentElement;
+    if (!editor || !pane || !layout) return;
+    const fit = () => {
+      const style = getComputedStyle(pane), stacked = getComputedStyle(layout).flexDirection === "column";
+      const siblings = [...pane.children].filter(node => node !== editor) as HTMLElement[];
+      const overhead = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.rowGap) * siblings.length + siblings.reduce((sum, node) => sum + node.offsetHeight, 0);
+      const available = Math.max(0, layout.clientHeight * (stacked ? .6 : 1) - overhead);
+      editor.style.minHeight = `${Math.min(144, available)}px`;
+      editor.style.maxHeight = `${available}px`;
+      editor.style.height = "0px";
+      editor.style.height = `${Math.min(available, Math.max(144, manualHeight.current, editor.scrollHeight))}px`;
+      fittedHeight.current = editor.offsetHeight;
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(layout);
+    for (const node of pane.children) if (node !== editor) observer.observe(node);
+    return () => observer.disconnect();
+  }, [text, active, notes, review]);
   const requestId = useRef(crypto.randomUUID());
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -220,9 +241,9 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
           {typing && <MarkupInput value={typing.value} onChange={value => setTyping({...typing, value})} onCommit={commitText} onCancel={() => setTyping(null)} style={{left: `${typing.at[0]*100}%`, top: `${typing.at[1]*100}%`, color: typing.style.color, borderColor: typing.style.color}} />}
         </div>}
       </div>
-    </main><aside className="flex w-full shrink-0 flex-col gap-3 bg-band p-5 md:w-80"><button type="button" aria-label="General feedback" className="text-left text-sm" onClick={() => setActive(null)}>{active === null ? isImage ? "Reply" : "Review feedback" : "Comment on selection"}</button>
-      <div className="max-h-52 overflow-auto text-xs">{notes.map((note, i) => !isMark(note) && <div key={i} className="mb-3 flex gap-2"><button className={`min-w-0 flex-1 text-left ${active === i ? "text-ink" : "text-mid"}`} onClick={() => {setActive(i); if (note.page) setPage(note.page); field.current?.focus();}}>{note.page ? `Page ${note.page}: ` : ""}{note.region ? `Selection ${i+1}` : note.quote}{note.comment && <span className="mt-1 block">{note.comment}</span>}</button><button aria-label={`Remove annotation ${i+1}`} onClick={() => {changeNotes(current => current.filter((_, n) => n !== i)); setActive(null);}}>×</button></div>)}</div>
-      <textarea ref={field} aria-label={active === null ? "File review feedback" : "Selection comment"} placeholder={active !== null ? "Comment on this selection…" : isImage ? "Add a reply…" : "What should change?"} value={active === null ? text : notes[active]?.comment ?? ""} onChange={event => {const value=event.target.value; if (active === null) setText(value); else setNotes(current => current.map((note,i) => i === active ? {...note,comment:value} : note));}} className="min-h-36 w-full resize-y bg-paper p-3 text-sm outline-none" /><div className="flex justify-end gap-2">
+    </main><aside className="flex min-h-0 w-full shrink-0 flex-col gap-3 bg-band p-5 md:w-80"><button type="button" aria-label="General feedback" className="text-left text-sm" onClick={() => setActive(null)}>{active === null ? isImage ? "Reply" : "Review feedback" : "Comment on selection"}</button>
+      <div className="min-h-0 max-h-52 overflow-auto text-xs">{notes.map((note, i) => !isMark(note) && <div key={i} className="mb-3 flex gap-2"><button className={`min-w-0 flex-1 text-left ${active === i ? "text-ink" : "text-mid"}`} onClick={() => {setActive(i); if (note.page) setPage(note.page); field.current?.focus();}}>{note.page ? `Page ${note.page}: ` : ""}{note.region ? `Selection ${i+1}` : note.quote}{note.comment && <span className="mt-1 block">{note.comment}</span>}</button><button aria-label={`Remove annotation ${i+1}`} onClick={() => {changeNotes(current => current.filter((_, n) => n !== i)); setActive(null);}}>×</button></div>)}</div>
+      <textarea ref={field} aria-label={active === null ? "File review feedback" : "Selection comment"} placeholder={active !== null ? "Comment on this selection…" : isImage ? "Add a reply…" : "What should change?"} value={active === null ? text : notes[active]?.comment ?? ""} onChange={event => {const value=event.target.value; if (active === null) setText(value); else setNotes(current => current.map((note,i) => i === active ? {...note,comment:value} : note));}} onPointerUp={() => {if (field.current && field.current.offsetHeight !== fittedHeight.current) manualHeight.current = field.current.offsetHeight;}} className="w-full shrink-0 resize-y overflow-auto bg-paper p-3 text-sm outline-none" /><div className="flex justify-end gap-2">
       <button type="button" aria-label={local ? "Apply image annotations" : isImage ? "Send image reply" : "Request revision"} title={busy ? "Saving" : local ? "Apply annotations" : isImage ? "Send reply" : "Request revision"} aria-busy={busy} disabled={busy || (!isImage && !text.trim() && !notes.some(note => note.comment?.trim()))} onClick={() => void decide(isImage ? "replied" : "changes_requested")} className="flex h-9 w-9 cursor-pointer items-center justify-center bg-paper disabled:opacity-40"><span className={busy ? "animate-spin" : ""}><Icon name={busy ? "refresh" : local ? "tick" : isImage ? "send" : "pen"} /></span></button>
       {!isImage && <button type="button" aria-label="Approve this version" title="Approve" aria-busy={busy} disabled={busy} onClick={() => void decide("approved")} className="flex h-9 w-9 cursor-pointer items-center justify-center bg-ink text-paper disabled:opacity-40"><Icon name="tick" /></button>}
     </div>{!local && <p className="break-all text-[10px] text-faint" title={review.sha256}>Revision {review.sha256.slice(0, 12)}</p>}</aside></div></>}
