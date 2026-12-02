@@ -15,6 +15,7 @@ export type EntryKind =
   | "worked"
   | "asked"
   | "you"
+  | "audit"
   | "forked"
   | "forkedFrom"
   | "merged"

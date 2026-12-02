@@ -427,6 +427,8 @@ pub enum EntryKind {
     Coordination,
     /// You said something directly.
     You,
+    /// An interface action retained for audit, without human speech.
+    Audit,
     /// This session branched into another agent.
     Forked,
     /// This session was branched from another agent.
@@ -450,6 +452,7 @@ impl EntryKind {
             EntryKind::Worked => "worked",
             EntryKind::Asked => "asked",
             EntryKind::You => "you",
+            EntryKind::Audit => "audit",
             EntryKind::Coordination => "coordination",
             EntryKind::Forked => "forked",
             EntryKind::ForkedFrom => "forked-from",
@@ -468,6 +471,7 @@ impl EntryKind {
             "worked" => EntryKind::Worked,
             "asked" => EntryKind::Asked,
             "you" => EntryKind::You,
+            "audit" => EntryKind::Audit,
             "coordination" => EntryKind::Coordination,
             "forked" => EntryKind::Forked,
             "forked-from" => EntryKind::ForkedFrom,
