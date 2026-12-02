@@ -10,6 +10,7 @@
 //! the other exists.
 
 mod client;
+mod settings;
 mod theme;
 mod ui;
 
@@ -466,17 +467,21 @@ impl App {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let base = std::env::args()
-        .nth(1)
-        .or_else(|| std::env::var("OXROUTE_DAEMON").ok())
-        .unwrap_or_else(|| DEFAULT_DAEMON.into());
-    if matches!(base.as_str(), "-h" | "--help" | "help") {
+    let mut args=std::env::args().skip(1).collect::<Vec<_>>();
+    let mut base=std::env::var("OXROUTE_DAEMON").unwrap_or_else(|_|DEFAULT_DAEMON.into());
+    if args.first().is_some_and(|value|value=="--server") {
+        anyhow::ensure!(args.len()>=2,"Use --server URL");base=args[1].clone();args.drain(..2);
+    }
+    if args.first().is_some_and(|value|value=="settings") {return settings::run(&Client::new(base),&args[1..]).await;}
+    if args.first().is_some_and(|value|matches!(value.as_str(),"-h"|"--help"|"help")) {
         println!(
             "oxroute -- the terminal UI\n\n  oxroute [daemon-url]\n\n\
-             Defaults to {DEFAULT_DAEMON}, or $OXROUTE_DAEMON."
+             Defaults to {DEFAULT_DAEMON}, or $OXROUTE_DAEMON.\n\n{}",settings::USAGE
         );
         return Ok(());
     }
+
+    if let Some(url)=args.first(){base=url.clone();}
 
     let client = Client::new(&base);
     let mut app = App::new(client.clone()).await.map_err(|error| {

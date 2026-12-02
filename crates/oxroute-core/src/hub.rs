@@ -3625,6 +3625,7 @@ impl Hub {
         let mut pane_links = self.store.pane_links()?;
         for thread in &quote_threads { pane_links.remove(&thread.agent_id); }
         Ok(Snapshot {
+            presentation: self.store.presentation()?,
             mode: self.mode().as_str().to_string(),
             next_action_mode: self.next_action_mode().as_str().to_string(),
             next_action_suggestions: self.next_action_suggestions(),
@@ -4494,6 +4495,8 @@ mod task_tests {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(default)]
+    pub presentation: crate::presentation::State,
     pub mode: String,
     pub next_action_mode: String,
     pub next_action_suggestions: bool,

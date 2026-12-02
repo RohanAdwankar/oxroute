@@ -1,0 +1,53 @@
+// Real isolated settings API/CLI persistence; no credentials or provider work.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {spawn,execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {resolve,join} from 'node:path';
+import {createRequire} from 'node:module';
+const execute=promisify(execFile),{WebSocketServer}=createRequire(import.meta.url)('next/dist/compiled/ws');
+assert.ok(process.env.TEST_DAEMON&&process.env.TEST_TUI,'Use the matching prepared daemon and CLI');
+await mkdir(resolve('.tmp'),{recursive:true});const root=await mkdtemp(resolve('.tmp/detail-settings-'));
+const listen=server=>new Promise(done=>server.listen(0,'127.0.0.1',()=>done(server.address().port)));
+const pause=ms=>new Promise(done=>setTimeout(done,ms));
+const until=async(check,label)=>{for(let i=0;i<200;i++){if(await check())return;await pause(50);}assert.fail(label);};
+const transport=createServer(),rpc=new WebSocketServer({server:transport}),rpcPort=await listen(transport);let modelTurns=0;
+rpc.on('connection',socket=>socket.on('message',raw=>{const {id,method}=JSON.parse(raw);if(id===undefined)return;if(method==='turn/start')modelTurns++;socket.send(JSON.stringify({id,result:{}}));}));
+const reserve=createServer(),port=await listen(reserve);await new Promise(done=>reserve.close(done));
+const base=`http://127.0.0.1:${port}`,config=join(root,'config.toml');
+await writeFile(config,`owner="fixture"\nlisten="127.0.0.1:${port}"\nworkspace=${JSON.stringify(root)}\n[limits]\nmin_free_bytes=0\n[paths]\ndatabase=${JSON.stringify(join(root,'state.sqlite3'))}\nartifacts=${JSON.stringify(join(root,'artifacts'))}\nattachments=${JSON.stringify(join(root,'attachments'))}\n`);
+const env={PATH:process.env.PATH,HOME:root,LANG:'C.UTF-8',TERM:'xterm-256color',RUST_LOG:'warn',CODEX_HOME:join(root,'codex'),OXROUTE_CONFIG:config,OXROUTE_CODEX_URL:`ws://127.0.0.1:${rpcPort}`,OXROUTE_CODEX_CLI:'/bin/false',OXROUTE_DAEMON:base};
+let daemon;
+const start=()=>{daemon=spawn(process.env.TEST_DAEMON,[],{env,stdio:['ignore','ignore','inherit']});};
+const stop=async()=>{if(daemon?.exitCode===null&&daemon.signalCode===null){daemon.kill('SIGKILL');await new Promise(done=>daemon.once('exit',done));}};
+const ready=()=>until(async()=>{try{return(await fetch(base+'/api/health')).ok;}catch{return false;}},'Disposable settings daemon readiness');
+const get=async path=>{const response=await fetch(base+path);assert.ok(response.ok,`Read prerequisite ${path}: ${response.status}`);return response.json();};
+const post=async body=>{const response=await fetch(base+'/api/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});assert.ok(response.ok,await response.clone().text());return response.json();};
+const cli=async(...args)=>JSON.parse((await execute(process.env.TEST_TUI,['--server',base,'settings',...args],{env})).stdout);
+try{
+ start();await ready();const baseline=await get('/api/state');assert.ok(baseline.artifactRoot.startsWith(root),'Never mutate a shared runtime');
+ const help=await execute(process.env.TEST_TUI,['--help'],{env});assert.ok(help.stdout.includes('oxroute [daemon-url]')&&help.stdout.includes('settings list'));
+ const initial=await cli('list');assert.equal(initial.state.initialized,false);assert.deepEqual(initial.state.values,initial.profiles.default);assert.equal((await get('/api/settings')).state.initialized,false,'List is read-only');
+ const keys=Object.keys(initial.state.values).sort();assert.deepEqual(initial.fields.map(field=>field.key).sort(),keys,'CLI and API expose the same typed schema');
+ await cli('set','timestamps','false');
+ const migrated=await post({action:'initialize',values:{toolOutput:'latest',timestamps:true}});assert.equal(migrated.state.values.toolOutput,'latest','Existing verbose output is retained');assert.equal(migrated.state.values.timestamps,false,'A new CLI override preserves unrelated existing browser values');
+ await cli('profile','default');await cli('set','timestamps','false');const custom=await cli('set','currentCallPreview','true');
+ assert.equal(custom.state.profile,'custom');assert.equal(custom.state.values.timestamps,false);assert.equal(custom.state.values.currentCallPreview,true);
+ const saved=await cli('save-default');assert.deepEqual(saved.state.personalDefault,custom.state.values);
+ for(const name of ['minimum','maximum','default']){const applied=await cli('profile',name);assert.deepEqual(applied.state.values,initial.profiles[name]);assert.equal(applied.state.profile,name);}
+ const restored=await cli('profile','personal');assert.deepEqual(restored.state.values,custom.state.values);assert.equal(restored.state.matchesPersonalDefault,true);
+ const late=await post({action:'initialize',values:{timestamps:true,toolOutput:'collapsed'}});assert.deepEqual(late.state,restored.state,'Late browser initialization cannot overwrite explicit settings');
+ await assert.rejects(()=>cli('set','sourcePolicy','changed'));await assert.rejects(()=>cli('set','timestamps','invalid'));
+ const invalid=await fetch(base+'/api/settings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'set',values:{timestamps:true,sourcePolicy:'changed'}})});assert.ok(!invalid.ok);assert.deepEqual((await get('/api/settings')).state,restored.state,'Invalid changes cannot partially persist');
+ const fromEnvironment=JSON.parse((await execute(process.env.TEST_TUI,['settings','list'],{env})).stdout);assert.deepEqual(fromEnvironment.state,restored.state,'Existing daemon environment convention remains supported');
+ const snapshot=await get('/api/state');assert.deepEqual(snapshot.presentation,restored.state);
+ for(const field of ['mode','nextActionMode','nextActionSuggestions','automaticTitles','automaticTags','recommendationLearning'])assert.deepEqual(snapshot[field],baseline[field],`Presentation cannot alter ${field}`);
+ assert.equal(snapshot.agents.length,baseline.agents.length);assert.deepEqual(snapshot.tasks,baseline.tasks);assert.deepEqual(snapshot.inbox,baseline.inbox);
+ const terminalProgram=`import os,pty,select,subprocess,sys,time,json\nmaster,slave=pty.openpty()\np=subprocess.Popen([sys.argv[1],sys.argv[2]],stdin=slave,stdout=slave,stderr=slave,env=os.environ.copy(),start_new_session=True)\nos.close(slave)\ndata=b''\nend=time.monotonic()+1.5\nwhile time.monotonic()<end:\n if select.select([master],[],[],.05)[0]:\n  try:data+=os.read(master,65536)\n  except OSError:break\nassert p.poll() is None,'Legacy positional URL must launch the TUI'\nos.write(master,b'q')\nend=time.monotonic()+5\nwhile p.poll() is None and time.monotonic()<end:\n if select.select([master],[],[],.05)[0]:\n  try:data+=os.read(master,65536)\n  except OSError:break\ntry:code=p.wait(timeout=2)\nfinally:\n if p.poll() is None:p.kill()\nassert code==0 and len(data)>100,(code,len(data))\nopen(sys.argv[3],'wb').write(data)\nos.close(master)\nprint(json.dumps({'legacyTuiLaunch':True,'exitCode':code,'renderedBytes':len(data)}))`;
+ const terminal=JSON.parse((await execute('uv',['run','--no-project','--offline','--python','/usr/bin/python3','python','-c',terminalProgram,process.env.TEST_TUI,base,join(root,'tui-screen.bin')],{env})).stdout);
+ await stop();start();await ready();assert.deepEqual((await get('/api/settings')).state,restored.state,'Current values and personal default survive restart');
+ assert.equal(modelTurns,0,'Settings never start model processing');
+ console.log(JSON.stringify({schemaKeys:keys,profiles:3,customOverrides:true,personalDefault:true,legacyMigration:true,lateInitializationPreserved:true,invalidChangesAtomic:true,restartReadback:true,noPolicyChanges:true,modelTurns,...terminal}));
+ if(process.env.SETTINGS_EVIDENCE)await writeFile(process.env.SETTINGS_EVIDENCE,JSON.stringify({state:restored.state,terminal,passed:true},null,2));
+}finally{await stop();for(const client of rpc.clients)client.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));await rm(root,{recursive:true,force:true});}

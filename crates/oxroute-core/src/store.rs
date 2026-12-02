@@ -23,6 +23,7 @@ mod dm_inbox;
 mod inbox_display;
 mod inbox_arrivals;
 mod inbox_clear;
+mod presentation;
 mod inbox_context;
 pub use inbox_context::InboxContextSubmission;
 mod inbox_review;

@@ -66,6 +66,12 @@ impl Client {
         self.get("/api/state").await
     }
 
+    pub async fn settings(&self) -> Result<Value> { self.get("/api/settings").await }
+
+    pub async fn change_settings(&self, mutation: oxroute_core::presentation::Mutation) -> Result<Value> {
+        self.post("/api/settings",serde_json::to_value(mutation)?).await
+    }
+
     pub async fn agent(&self, id: &str) -> Result<AgentView> {
         self.get(&format!("/api/agents/{id}")).await
     }
