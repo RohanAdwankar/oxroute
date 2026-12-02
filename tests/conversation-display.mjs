@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {mkdir,writeFile} from 'node:fs/promises';
-import {chromium} from 'playwright';
+import {chromium,webkit} from 'playwright';
 const base=process.env.TEST_URL||'http://127.0.0.1:3939';
 const agent={id:'display-context',name:'Conversation display',backend:'codex',model:'fixture',status:'complete',updatedAt:1};
 const source={...agent,id:'source-context',name:'Source context'};
@@ -18,7 +18,9 @@ const timeline=[
  {...entry(100,'worked',86590,'Command'),detail:'printf last',output:'Last source output.'},
  entry(110,'said',86595,'Response after collapsed activity.'),
 ];
-const browser=await chromium.launch();
+const engine={chromium,webkit}[process.env.TEST_BROWSER??'chromium'];
+assert.ok(engine,'Choose a supported browser engine');
+const browser=await engine.launch(process.env.WEBKIT_EXECUTABLE?{executablePath:process.env.WEBKIT_EXECUTABLE}:{});
 const context=await browser.newContext({timezoneId:'UTC'}),page=await context.newPage({viewport:{width:1280,height:850}});
 const writes=[],errors=[],metrics=[];
 try{
@@ -119,5 +121,5 @@ try{
  assert.equal(await page.locator('[data-entry="10"] time').getAttribute('data-time-visible'),'false','Prepending a page recomputes the first minute boundary');
  if(process.env.DISPLAY_SCREENSHOTS)await writeFile(`${process.env.DISPLAY_SCREENSHOTS}/metrics.json`,JSON.stringify(metrics,null,2));
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
- console.log(JSON.stringify({checks:metrics.length,titleToStatus:metrics[0].title/metrics[0].status,timestampTransitions:true,draftsRetained:true,mutations:writes.length}));
+ console.log(JSON.stringify({browser:process.env.TEST_BROWSER??'chromium',version:browser.version(),checks:metrics.length,titleToStatus:metrics[0].title/metrics[0].status,timestampTransitions:true,draftsRetained:true,mutations:writes.length}));
 }finally{await page.unrouteAll({behavior:'wait'});await browser.close();}
