@@ -1308,7 +1308,6 @@ impl Hub {
         self: &Arc<Self>, agent_id: &str, text: &str, images: Vec<String>, queued: bool, detail: &str, request_id: &str,
     ) -> Result<()> {
         anyhow::ensure!(!text.trim().is_empty() || !images.is_empty(), "nothing to say");
-        let agent = self.store.agent(agent_id)?.context("no such agent")?;
         let image_names = images
             .iter()
             .filter_map(|path| std::path::Path::new(path).file_name())
@@ -1321,6 +1320,16 @@ impl Hub {
             (true, false) => format!("Attached: {image_names}"),
             (true, true) => unreachable!(),
         };
+        self.say_to_presented(agent_id, text, images, queued, detail, request_id, &shown).await
+    }
+
+    /// Keep model image inputs separate from their durable timeline references.
+    pub async fn say_to_presented(
+        self: &Arc<Self>, agent_id: &str, text: &str, images: Vec<String>, queued: bool, detail: &str, request_id: &str, shown: &str,
+    ) -> Result<()> {
+        anyhow::ensure!(!text.trim().is_empty() || !images.is_empty(), "nothing to say");
+        let agent = self.store.agent(agent_id)?.context("no such agent")?;
+        let shown = shown.to_owned();
         // A reaction is an annotation until you next speak, and then it rides
         // along: the model is told what you thought of which line, once. It
         // is prepended to what the harness receives rather than to the entry

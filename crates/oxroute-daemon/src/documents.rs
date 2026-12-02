@@ -46,6 +46,25 @@ async fn run(mut command: Command) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn revision_id(agent: &str, name: &str, digest: &str) -> String {
+    openssl::sha::sha256(format!("{agent}\0{name}\0{digest}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+async fn capture(source: &std::path::Path, destination: Option<&std::path::Path>) -> Result<String> {
+    let mut input = tokio::fs::File::open(source).await?;
+    let mut output = match destination { Some(path) => Some(tokio::fs::File::create(path).await?), None => None };
+    let mut digest = openssl::sha::Sha256::new();
+    let mut buffer = vec![0; 65536];
+    loop {
+        let count = input.read(&mut buffer).await?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+        if let Some(output) = &mut output { output.write_all(&buffer[..count]).await?; }
+    }
+    if let Some(output) = &mut output { output.flush().await?; }
+    Ok(digest.finish().iter().map(|b| format!("{b:02x}")).collect())
+}
+
 pub async fn create(State(hub): Hubs, Path(agent): Path<String>, Json(body): Json<Submission>) -> Result<Json<Review>, Failed> {
     hub.store.agent(&agent)?.context("No such agent")?;
     let root = if body.attachment { &hub.config.attachments } else { &hub.config.artifacts };
@@ -55,25 +74,16 @@ pub async fn create(State(hub): Hubs, Path(agent): Path<String>, Json(body): Jso
     let name = source.file_name().context("Missing filename")?.to_string_lossy().into_owned();
     let extension = source.extension().unwrap_or_default().to_string_lossy().to_lowercase();
     ensure!(IMAGE_EXTENSIONS.contains(&extension.as_str()) || ["pdf", "pptx", "txt", "md", "csv", "tsv", "json", "yaml", "yml", "log", "rs", "py", "js", "ts", "tsx", "html", "css", "sh", "toml", "xml"].contains(&extension.as_str()), "This file format cannot be reviewed");
+    if IMAGE_EXTENSIONS.contains(&extension.as_str()) {
+        let digest = capture(&source, None).await?;
+        if let Ok(review) = record(&hub, &agent, &revision_id(&agent, &name, &digest)) { return Ok(Json(review)); }
+    }
     // Copy and hash in one pass, so changing a source during capture cannot approve different bytes.
     let staging = hub.config.database.parent().unwrap().join("document-reviews");
     tokio::fs::create_dir_all(&staging).await?;
     let temporary = staging.join(oxroute_core::model::new_id("capture"));
-    let mut input = tokio::fs::File::open(&source).await?;
-    let mut output = tokio::fs::File::create(&temporary).await?;
-    let mut digest = openssl::sha::Sha256::new();
-    let mut buffer = vec![0; 65536];
-    loop {
-        let count = input.read(&mut buffer).await?;
-        if count == 0 { break; }
-        digest.update(&buffer[..count]);
-        output.write_all(&buffer[..count]).await?;
-    }
-    output.flush().await?;
-    drop(output);
-    let sha256 = digest.finish().iter().map(|b| format!("{b:02x}")).collect::<String>();
-    let identity = format!("{agent}\0{name}\0{sha256}");
-    let id = openssl::sha::sha256(identity.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let sha256 = capture(&source, Some(&temporary)).await?;
+    let id = revision_id(&agent, &name, &sha256);
     let capture = {
         let mut locks = CAPTURES.lock().await;
         locks.retain(|_, lock| lock.strong_count() > 0);
@@ -189,7 +199,14 @@ pub async fn decide(State(hub): Hubs, Path((agent, id)): Path<(String, String)>,
     if body.status != "replied" { message.push_str("\n\nThis decision applies only to this submitted file revision and grants no Git publication permission."); }
 
     // Existing request IDs give feedback the same durable, retry-safe delivery as a chat message.
-    hub.say_to_annotated(&agent, &message, images, true, "", &format!("document:{}:{}", review.id, body.request_id)).await?;
+    let request_id = format!("document:{}:{}", review.id, body.request_id);
+    if body.status == "replied" && images.is_empty() {
+        let original = directory(&hub, &review).join(format!("source.{}", review.extension));
+        let shown = format!("{message}\n\n![Image reply](/api/agents/{}/file-reviews/{}/pages/1)", review.agent_id, review.id);
+        hub.say_to_presented(&agent, &message, vec![original.to_string_lossy().into_owned()], true, "", &request_id, &shown).await?;
+    } else {
+        hub.say_to_annotated(&agent, &message, images, true, "", &request_id).await?;
+    }
     review.request_id = body.request_id;
     review.status = body.status;
     review.feedback = body.text;

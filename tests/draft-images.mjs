@@ -37,6 +37,10 @@ try{
  await dialog.getByRole('img',{name:'Document page 1',exact:true}).evaluate(async image=>image.decode());
  await dialog.getByRole('button',{name:'Close file review',exact:true}).click();
  assert.equal(writes.length,0);assert.equal(await composer.inputValue(),'Keep the original draft');
+  const originalUrl=await thumbnail.locator('img').getAttribute('src');
+  await thumbnail.click();await dialog.waitFor();await dialog.getByRole('button',{name:'Apply image annotations',exact:true}).click();await dialog.waitFor({state:'detached'});
+  assert.equal(await thumbnail.locator('img').getAttribute('src'),originalUrl,'Applying an unchanged local image retains its loaded browser URL');
+  assert.equal(writes.length,0,'Unchanged local image is not uploaded');assert.equal(await composer.inputValue(),'Keep the original draft');
  await thumbnail.focus();await page.keyboard.press('Enter');await dialog.waitFor();
  await dialog.getByRole('button',{name:'Pen',exact:true}).click();
  const surface=dialog.locator('svg[preserveAspectRatio="none"]');const box=await surface.boundingBox();
