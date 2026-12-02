@@ -31,6 +31,8 @@ import { BoardView } from "./components/BoardView";
 import { captureClientFailures } from "./lib/client-failures";
 import { api, follow } from "./lib/api";
 import { useAgentViews } from "./lib/agent-views";
+import {DetailContext,usePresentation} from "./lib/presentation";
+import {WorkingAgents} from "./components/WorkingAgents";
 import { preloadReview, reviewEndpoint } from "./lib/reviews";
 import { inboxRows } from "./lib/inbox";
 import { useInboxActions } from "./lib/inbox-actions";
@@ -41,7 +43,6 @@ import {
   LETTERS,
   defaultVimMode,
   theme,
-  verbose,
   graph,
   wrap,
   nextActionLayout,
@@ -136,6 +137,7 @@ function linkedPanes(id: string, links: Record<string, string>): string[] {
  */
 export default function Home() {
   const [snapshot, setSnapshot] = useState<Snapshot>(EMPTY);
+  const detail=usePresentation(snapshot.presentation);
   const [revision, setRevision] = useState(0);
   const [routing, setRouting] = useState<string | null>(null);
   const [ticked, setTicked] = useState<Set<string>>(new Set());
@@ -256,7 +258,6 @@ export default function Home() {
   const [taskWidth, setTaskWidth] = useState(430);
   const vim = useSyncExternalStore(subscribeVimMode, getVimMode, defaultVimMode);
   const tone = useSyncExternalStore(theme.subscribe, theme.get, theme.fallback);
-  const loud = useSyncExternalStore(verbose.subscribe, verbose.get, verbose.fallback);
   const drawn = useSyncExternalStore(graph.subscribe, graph.get, graph.fallback);
   const wrapped = useSyncExternalStore(wrap.subscribe, wrap.get, wrap.fallback);
   const nextLayout = useSyncExternalStore(nextActionLayout.subscribe, nextActionLayout.get, nextActionLayout.fallback);
@@ -418,6 +419,21 @@ export default function Home() {
     url.searchParams.set("view", "focus");
     window.history.replaceState(null, "", url);
   };
+
+  const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;url:string}|null>(null);
+  useEffect(()=>{
+    if(detail.values.navigation==="focus"){
+      detailReturn.current={open,panes,focusOpen,entry:focusEntry,url:window.location.href};
+      setOpen(null);setPanes([]);setFocusEntry(null);setFocusOpen(true);setFocus("fleet");
+      const url=new URL(window.location.href);url.searchParams.set("view","focus");url.searchParams.delete("agent");url.searchParams.delete("entry");window.history.replaceState(null,"",url);
+    }else if(detailReturn.current){
+      const previous=detailReturn.current;detailReturn.current=null;
+      setOpen(previous.open);setPanes(previous.panes);setFocusOpen(previous.focusOpen);setFocusEntry(previous.entry);window.history.replaceState(null,"",previous.url);
+    }
+    // Switching presentation preserves the prior source and pane arrangement.
+    // Source links remain usable while navigation is concealed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[detail.values.navigation]);
 
   const showBoard = useCallback(
     (id: string | null) => {
@@ -1378,7 +1394,7 @@ export default function Home() {
   }
 
   return (
-    <ConversationNavigation.Provider value={openConversation}><ArtifactRoot.Provider value={snapshot.artifactRoot}>
+    <DetailContext.Provider value={detail.values}><ConversationNavigation.Provider value={openConversation}><ArtifactRoot.Provider value={snapshot.artifactRoot}>
     <TaskLinks.Provider value={taskLinks}>
     <TaskActions.Provider value={taskActions}>
     <ConversationCards.Provider value={focusOpen?{state:{...snapshot,tasks:taskItems},batchEntry:focusAgentId?details[focusAgentId]?.timeline.findLast(entry=>entry.kind==="said"&&entry.text.includes("#agent/"))?.id:undefined,onTask:taskLinks.open,onSent:reload}:null}>
@@ -1400,8 +1416,7 @@ export default function Home() {
           onAutomaticTitles={enabled => setting(() => api.setAutomaticTitles(enabled))}
           theme={tone}
           onTheme={theme.set}
-          verbose={loud}
-          onVerbose={verbose.set}
+          detail={detail}
           defaultWindowTasks={scopedTasks}
           onDefaultWindowTasks={defaultWindowTasks.set}
           graph={drawn}
@@ -1422,7 +1437,7 @@ export default function Home() {
       {jump && <Jump onDone={() => setJump(false)} />}
       <Chrome
         scaleKey={[open, paneRevision, ...panes.map(id => `${id}:${!!details[id]}`)].join(",")}
-        tabs={<SessionTabs sessions={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} ids={tabIds} active={open} focusOpen={focusOpen} onFocus={showFocus} onSelect={showAgent}
+        tabs={<SessionTabs sessions={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} ids={detail.values.navigation==="focus"?[]:tabIds} active={open} focusOpen={focusOpen} onFocus={showFocus} onSelect={showAgent}
           onReorder={(id, target, after) => setTabIds(current => {
             if (id === target || !current.includes(id)) return current;
             const next = current.filter(tab => tab !== id);
@@ -1500,7 +1515,7 @@ export default function Home() {
       />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {inboxOpen ? (
+        {inboxOpen && detail.values.navigation==="all" ? (
           <>
             <div className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
               <Inbox
@@ -1653,7 +1668,7 @@ export default function Home() {
                       onArchive={archived => requestArchive(view.agent, archived)}
                       focusEntry={panes.length === 1 ? focusEntry : null}
                       onEntryFocused={entryFocused}
-                      verbose={loud === "on"}
+                      verbose={detail.values.toolOutput === "latest"}
                     />
                   ) : (
                     <div className="flex flex-1 items-center justify-center text-[12px] text-faint">
@@ -1731,7 +1746,8 @@ export default function Home() {
           </div>
         )}
 
-        {tasksOpen && (
+        {detail.values.activeAgents&&<WorkingAgents agents={snapshot.agents} onOpen={openConversation}/>}
+        {tasksOpen && detail.values.navigation==="all" && (
           <>
             <div
               role="separator"
@@ -1796,6 +1812,6 @@ export default function Home() {
     </ConversationCards.Provider>
     </TaskActions.Provider>
     </TaskLinks.Provider>
-    </ArtifactRoot.Provider></ConversationNavigation.Provider>
+    </ArtifactRoot.Provider></ConversationNavigation.Provider></DetailContext.Provider>
   );
 }

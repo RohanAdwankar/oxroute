@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {mkdir,writeFile} from 'node:fs/promises';
 import {chromium} from 'playwright';
-import {fixtureState,fixtureIntakeStatus} from './fixture-state.mjs';
+import {fixtureState,fixtureIntakeStatus,fixturePresentation} from './fixture-state.mjs';
 const agent={id:'reading-context',name:'Reading context',backend:'codex',model:'fixture',status:'complete',updatedAt:1};
 const text='Reading content stays at its requested size while navigation labels and source headers retain enough space for their text.';
 const inbox={signal:{id:'source-context',source:'fixture',conversation:'source',threadKey:'thread',externalId:'message',author:'source',label:'Source context',text:'Retain the source request and its navigation.',at:1,attachments:[],root:true},state:'waiting',agentIds:[],suggested:null,outcome:'',review:{state:'response_needed',reason:'Source reply pending'}};
@@ -12,6 +12,7 @@ try{
  await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});
  await page.route('**/api/**',route=>{const path=new URL(route.request().url()).pathname;if(route.request().method()!=='GET')writes.push(path);else unknownReads.add(path);return route.fulfill({status:501,json:{error:'Fixture endpoint is undeclared'}});});
  await page.route('**/api/version',route=>route.continue());
+ await page.route('**/api/settings',route=>route.fulfill({json:fixturePresentation}));
  await page.route('**/api/intake/policies',route=>route.fulfill({json:fixtureIntakeStatus}));
  await page.route('**/api/state',route=>route.fulfill({json:state}));
  for(const path of ['terminals','browsers'])await page.route(`**/api/${path}`,route=>route.fulfill({json:[]}));

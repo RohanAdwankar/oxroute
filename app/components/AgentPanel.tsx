@@ -28,6 +28,8 @@ import {ConversationPublication,ReviewQuoteMenus,type ReviewQuoteAction} from ".
 import { QuoteDiscussion } from "./QuoteDiscussion";
 import { SplitAction } from "./SplitAction";
 import { CoordinationTitles } from "./FocusContext";
+import {DetailContext} from "../lib/presentation";
+import {WorkingBubbles} from "./WorkingBubbles";
 
 /// What the person said needs no label: it is the one that sits on the
 /// right, in its own tint.
@@ -44,7 +46,7 @@ const TAG: Partial<Record<EntryKind, { label: string; tone: string }>> = {
   notice: { label: "note", tone: "text-faint" },
 };
 
-type TimelineItem = { entry: Entry } | { tools: Entry[] };
+type TimelineItem = { entry: Entry; before?:Entry[]; after?:Entry[] } | { tools: Entry[] };
 /** Three ways to tell an agent something: say it, redraw the architecture, or mark up a picture. */
 type Mode = "type" | "diagram" | "draw";
 
@@ -116,7 +118,7 @@ function delegatedFork(entry: Entry | undefined, entries: Entry[]): Entry | unde
   return entry?.kind === "forked" ? entries.find(item => isDelegation(item) && item.detail === entry.detail) : undefined;
 }
 
-function compactTimeline(entries: Entry[]): TimelineItem[] {
+function compactTimeline(entries: Entry[],attached=false): TimelineItem[] {
   const items: TimelineItem[] = [];
   const delegated = new Set(entries.filter(isDelegation).map(entry => entry.detail));
   for (const entry of entries) {
@@ -129,7 +131,14 @@ function compactTimeline(entries: Entry[]): TimelineItem[] {
     if (last && "tools" in last) last.tools.push(entry);
     else items.push({ tools: [entry] });
   }
-  return items.map(item => "tools" in item && item.tools.length === 1 && isFleetCheck(item.tools[0]) ? { entry: item.tools[0] } : item);
+  if(!attached)return items.map(item => "tools" in item && item.tools.length === 1 && isFleetCheck(item.tools[0]) ? { entry: item.tools[0] } : item);
+  const messages:TimelineItem[]=[];let leading:Entry[]=[];
+  for(const item of items){
+    if("tools" in item){const previous=messages.at(-1);if(previous&&"entry" in previous)previous.after=item.tools;else leading.push(...item.tools);}
+    else {messages.push({...item,before:leading.length?leading:undefined});leading=[];}
+  }
+  if(leading.length)messages.push({tools:leading});
+  return messages;
 }
 
 function isFleetCheck(entry: Entry) {
@@ -143,11 +152,12 @@ function minute(at: number) {
 const preciseTime=new Intl.DateTimeFormat(undefined,{dateStyle:"full",timeStyle:"long"});
 
 function TimelineTime({at,previousAt,className="",from}:{at:number;previousAt?:number;className?:string;from?:number}) {
+  const enabled=useContext(DetailContext).timestamps;
   const date=new Date(at*1000),previous=previousAt===undefined?undefined:new Date(previousAt*1000);
   const show=!previous||date.toDateString()!==previous.toDateString()||minute(at)!==minute(previousAt!);
   const label=from===undefined||from===at?preciseTime.format(date):`${preciseTime.format(new Date(from*1000))} to ${preciseTime.format(date)}`;
-  return <time data-message-time data-time-visible={show} dateTime={date.toISOString()} title={label} aria-label={label}
-    className={`tnum min-h-[1.5em] shrink-0 text-[10.5px] text-mid ${className}`}>
+  return <time data-message-time data-time-visible={enabled&&show} dateTime={date.toISOString()} title={label} aria-label={label}
+    className={enabled?`tnum min-h-[1.5em] shrink-0 text-[10.5px] text-mid ${className}`:"sr-only"}>
     <span className={show?undefined:"opacity-0"}>{minute(at)}</span>
   </time>;
 }
@@ -248,6 +258,7 @@ export function AgentPanel({
   /// toggle with the rest.
   verbose: boolean;
 }) {
+  const detail=useContext(DetailContext);
   const openAgentHandler=useRef(onOpenAgent);
   useLayoutEffect(()=>{openAgentHandler.current=onOpenAgent;},[onOpenAgent]);
   const openAgent=useCallback((id:string)=>openAgentHandler.current(id),[]);
@@ -434,7 +445,7 @@ export function AgentPanel({
     return unmatched;
   }, [pending, view.timeline]);
   useRecommendationExposure(agent.status === "complete" && optimistic.length === 0 ? view.nextActions?.recommendationId : undefined, recommendationElement);
-  const items = useMemo(() => compactTimeline([...view.timeline, ...optimistic]), [view.timeline, optimistic]);
+  const items = useMemo(() => compactTimeline([...view.timeline, ...optimistic],detail.toolCalls==="messages"), [view.timeline, optimistic,detail.toolCalls]);
   const reviewTitles = useMemo(() => JSON.stringify(view.timeline.filter(entry => entry.kind === "review")
     .map(entry => [entry.detail, entry.text])), [view.timeline]);
   const reviewLinks = useMemo(() => ({
@@ -704,13 +715,16 @@ export function AgentPanel({
 
   const renderedTimeline=useMemo(()=>items.map((item, at) => {
               const previous=items[at-1];
-              const previousAt=previous&&("tools" in previous?previous.tools.at(-1)!.at:previous.entry.at);
+              const previousAt=previous&&("tools" in previous?previous.tools.at(-1)!.at:previous.after?.at(-1)?.at??previous.entry.at);
+              const last=at===items.length-1;
+              const activity=last&&working&&detail.currentCallPreview?agent.activity:undefined;
               if ("tools" in item) {
                 return <ToolGroup key={`tools-${item.tools[0].id}`} entries={item.tools} showLatest={verbose && at === items.length - 1}
-                  previousAt={previousAt} renderNotice={renderNotice} />;
+                  compact={detail.toolCalls==="messages"} working={last&&working} activity={activity} previousAt={previousAt} renderNotice={renderNotice} />;
               }
 
               const entry = item.entry;
+              const message=()=>{
               if (entry.kind === "you" && entry.detail.startsWith("review-approval:")) {
                 const approval = JSON.parse(entry.detail.slice("review-approval:".length)) as { id: string; title: string; commit: string; branch: string; base: string };
                 return <div key={entry.id} data-entry={entry.id} role="region" aria-label="Publication approval" className="flex gap-3 border-b border-hair py-3">
@@ -742,7 +756,14 @@ export function AgentPanel({
                   onOpenAgent={openAgent}
                 /></QuoteLinks.Provider>
               );
-            }), [items,verbose,renderNotice,focusEntry,highlightedEntry,asked,jumpTo,openAgent,quoteLinkValues]);
+              };
+              return <div key={entry.id} data-message-block>
+                {item.before&&<ToolGroup entries={item.before} compact showLatest={false} previousAt={previousAt} renderNotice={renderNotice}/>}
+                {message()}
+                {item.after&&<ToolGroup entries={item.after} compact showLatest={verbose&&last} working={last&&working} activity={activity} previousAt={entry.at} renderNotice={renderNotice}/>}
+                {last&&working&&!item.after&&<div data-message-activity className="flex items-center gap-2 py-1 text-[11.5px] text-faint"><WorkingBubbles/>{activity&&<span data-current-activity className="min-w-0 whitespace-pre-wrap break-words">{activity}</span>}</div>}
+              </div>;
+            }), [items,verbose,working,detail,agent.activity,renderNotice,focusEntry,highlightedEntry,asked,jumpTo,openAgent,quoteLinkValues]);
 
   return (
     <FileReviewProvider agent={agent.id}><ReviewLinks.Provider value={reviewLinks}>
@@ -1255,8 +1276,10 @@ export function AgentPanel({
 /// One tool call, whole: when it ran, what it ran, and whatever it printed.
 ///
 /// Collapsed activity represents its latest entry; expansion restores each source time.
-const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice, previousAt }: { entries: Entry[]; showLatest: boolean; previousAt?:number; renderNotice: (entry: Entry,previousAt?:number) => ReactNode }) {
+const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice, previousAt,compact=false,working=false,activity }: { entries: Entry[]; showLatest: boolean; previousAt?:number;compact?:boolean;working?:boolean;activity?:string; renderNotice: (entry: Entry,previousAt?:number) => ReactNode }) {
+  const times=useContext(DetailContext).timestamps;
   const [open, setOpen] = useState(false);
+  const [latestOpen,setLatestOpen]=useState(true);
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const loaded = useRef(new Map<number, Entry>());
   const pending = useRef(new Set<number>());
@@ -1269,7 +1292,7 @@ const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice, p
   const activities = entries.length - checks;
   const latest = showLatest && !background ? entries.at(-1) : null;
   const folded = latest ? entries.slice(0, -1) : entries;
-  const visible = useMemo(() => open ? entries : latest ? entries.slice(-1) : [], [entries, open, latest]);
+  const visible = useMemo(() => open ? entries : latest&&latestOpen ? entries.slice(-1) : [], [entries, open, latest,latestOpen]);
   useEffect(() => {
     const wanted = new Set(visible.filter(entry => entry.outputDeferred).map(entry => entry.id));
     for (const id of loaded.current.keys()) if (!wanted.has(id)) loaded.current.delete(id);
@@ -1296,16 +1319,21 @@ const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice, p
     const prior=open?(entries[index-1]?.at??previousAt):(folded.at(-1)?.at??previousAt);
     return entry.kind==="worked"?<ToolCall key={entry.id} entry={entry} previousAt={prior} output={outputs[entry.id]} />:<div key={entry.id}>{renderNotice(entry,prior)}</div>;
   };
-  return <div className="border-b border-hair py-2">
+  return <div data-message-activity={compact?"":undefined} data-tool-row={compact?undefined:""} className={compact?"py-1":"border-b border-hair py-2"}>
     {folded.length > 0 && <details className="group" data-fleet-checks={background ? "" : undefined} onToggle={event => setOpen(event.currentTarget.open)}>
-      <summary className="flex cursor-pointer list-none items-center gap-3 text-[11.5px] text-faint marker:content-none hover:text-mid">
-        {open?<span data-message-time aria-hidden="true" className="shrink-0 text-[10.5px] opacity-0">{minute(folded.at(-1)!.at)}</span>:<TimelineTime at={folded.at(-1)!.at} previousAt={previousAt} from={folded[0].at} />}
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-faint marker:content-none hover:text-mid">
+        {!compact&&(open?<span data-message-time aria-hidden="true" className={times?"shrink-0 text-[10.5px] opacity-0":"sr-only"}>{minute(folded.at(-1)!.at)}</span>:<TimelineTime at={folded.at(-1)!.at} previousAt={previousAt} from={folded[0].at} />)}
         <span className="w-2 text-center group-open:rotate-90">›</span>
         <span>{background ? `${checks ? `${checks} fleet ${checks === 1 ? "check" : "checks"}` : "Fleet activity"}${activities ? ` · ${activities} activity ${activities === 1 ? "item" : "items"}` : ""}` : `${folded.length} tool ${folded.length === 1 ? "call" : "calls"}`}</span>
+        {working&&!latest&&<WorkingBubbles/>}
+        {activity&&!latest&&<span data-current-activity className="min-w-0 basis-full whitespace-pre-wrap break-words text-mid">{activity}</span>}
       </summary>
       {(open || background) && <div className="mt-1 flex flex-col">{folded.map(tool)}</div>}
     </details>}
-    {latest && <div className="flex flex-col">{tool(latest,entries.length-1)}</div>}
+    {latest && <details open={latestOpen} onToggle={event=>setLatestOpen(event.currentTarget.open)} data-latest-tool>
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-faint marker:content-none"><span>{latestOpen?"⌄":"›"}</span><span>Latest tool output</span>{working&&<WorkingBubbles/>}{activity&&<span data-current-activity className="min-w-0 basis-full whitespace-pre-wrap break-words text-mid">{activity}</span>}</summary>
+      {latestOpen&&<div className="flex flex-col">{tool(latest,entries.length-1)}</div>}
+    </details>}
     {error && <p role="alert" className="text-[12px] text-remove">{error} <button className="cursor-pointer underline" onClick={() => retry(value => value + 1)}>Retry</button></p>}
   </div>;
 });

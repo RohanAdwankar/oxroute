@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fixturePresentation} from './fixture-state.mjs';
 import { chromium, webkit } from 'playwright';
 
 const now = Date.now() / 1000;
@@ -27,6 +28,7 @@ try {
     const json = value => route.fulfill({ json: value });
     if (path === '/api/client-failures') return route.continue();
     if (path === '/api/version') return json({ version });
+    if (path === '/api/settings') return json(fixturePresentation);
     if (path === '/api/state') return json({ mode: 'ask', agents: [parent, ...[...children.values()].filter(child => !child.archived).map(child => child.agent)], archived: [...children.values()].filter(child => child.archived).map(child => child.agent), messages: {}, tasks: [], taskNotes: [], inbox: [], paneLinks: {}, quoteThreads: threads, tags: {}, boards: [], sources: [], models: [], backends: [{ backend: 'codex', fork: true, merge: true }] });
     if (path === '/api/terminals' || path === '/api/browsers') return json([]);
     if (path === '/api/focus') return json({suggestions: [], feedback: {}});

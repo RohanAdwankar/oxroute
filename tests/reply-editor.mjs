@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fixturePresentation} from './fixture-state.mjs';
 import {mkdir} from 'node:fs/promises';
 import {chromium,webkit} from 'playwright';
 const base=process.env.TEST_URL??'http://127.0.0.1:3954';
@@ -12,6 +13,7 @@ try{
  await page.route('**/api/**',route=>{
   const request=route.request(),path=new URL(request.url()).pathname,json=value=>route.fulfill({json:value});
   if(path==='/api/version')return route.continue();
+  if(path==='/api/settings')return json(fixturePresentation);
   if(path==='/api/artifacts'||path.endsWith('/pages/1'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400"><rect width="640" height="400" fill="#ddd"/><path d="M40 200H600" stroke="#333"/></svg>'});
   if(path.endsWith('/file-reviews')&&request.method()==='POST')return json(review);
   if(request.method()!=='GET'){writes.push(path);return json({});}

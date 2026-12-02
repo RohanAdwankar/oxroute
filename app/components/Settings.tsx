@@ -3,16 +3,13 @@
 import { useEffect } from "react";
 import {IntakeSettings} from "./IntakeSettings";
 
-import { type Graph, type Theme, type Verbose } from "../lib/keys";
+import { type Graph, type Theme } from "../lib/keys";
+import type {usePresentation} from "../lib/presentation";
+import {DetailSettings} from "./DetailSettings";
 
 const LOOK: { value: Theme; label: string; detail: string }[] = [
   { value: "light", label: "Light", detail: "Warm paper" },
   { value: "dark", label: "Dark", detail: "The same palette, read the other way round" },
-];
-
-const NOISE: { value: Verbose; label: string; detail: string }[] = [
-  { value: "off", label: "Off", detail: "Every tool call behind its toggle" },
-  { value: "on", label: "Verbose", detail: "The latest one stays in view" },
 ];
 
 const SHAPE: { value: Graph; label: string; detail: string }[] = [
@@ -42,8 +39,7 @@ export function Settings({
   onAutomaticTitles,
   theme,
   onTheme,
-  verbose,
-  onVerbose,
+  detail,
   defaultWindowTasks,
   onDefaultWindowTasks,
   graph,
@@ -70,8 +66,7 @@ export function Settings({
   onAutomaticTitles: (enabled: boolean) => void;
   theme: Theme;
   onTheme: (next: Theme) => void;
-  verbose: Verbose;
-  onVerbose: (next: Verbose) => void;
+  detail:ReturnType<typeof usePresentation>;
   defaultWindowTasks: "on" | "off";
   onDefaultWindowTasks: (next: "on" | "off") => void;
   graph: Graph;
@@ -106,6 +101,7 @@ export function Settings({
         className="max-h-full w-full max-w-[420px] overflow-y-auto border border-edge bg-card px-6 py-5"
       >
         <p className="mb-4 text-[13px] font-semibold">Settings</p>
+        <DetailSettings detail={detail}/>
         <IntakeSettings/>
         <Choice title="Learn from choices" detail="Improve next-action and input-routing guidance from choices you see and the alternatives you choose."
           options={[{ value: true, label: "On", detail: "Adapt recommendations over time" }, { value: false, label: "Off", detail: "Keep current guidance without learning" }]}
@@ -125,13 +121,6 @@ export function Settings({
           options={LOOK}
           chosen={theme}
           onChoose={onTheme}
-        />
-        <Choice
-          title="Tool calls"
-          detail="How much of what an agent is doing you see."
-          options={NOISE}
-          chosen={verbose}
-          onChoose={onVerbose}
         />
         <Choice
           title="Wrap code and diffs"

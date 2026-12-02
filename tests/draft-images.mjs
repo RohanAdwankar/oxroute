@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {fixturePresentation} from './fixture-state.mjs';
 import {chromium,webkit} from 'playwright';
 const browser=await(process.env.BROWSER==='webkit'?webkit:chromium).launch(process.env.BROWSER_EXECUTABLE?{executablePath:process.env.BROWSER_EXECUTABLE}:{});
 const agent={id:'draft-picture',name:'Draft picture',backend:'codex',model:'fixture',status:'complete',updatedAt:1};
@@ -14,6 +15,7 @@ try{
  await page.route('**/api/**',async r=>{
   const path=new URL(r.request().url()).pathname;
   if(path==='/api/version')return r.continue();
+  if(path==='/api/settings')return r.fulfill({json:fixturePresentation});
   if(r.request().method()==='POST'){
    assert.equal(path,'/api/say-attachments','Editing an attachment must not upload, review or send it');
    const form=await new Response(r.request().postDataBuffer(),{headers:{'content-type':r.request().headers()['content-type']}}).formData();

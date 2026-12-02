@@ -1,4 +1,12 @@
 @import "tailwindcss";
+
+.working-bubbles>span {animation:working-bubble 1.1s ease-in-out infinite;}
+@keyframes working-bubble {0%,70%,100% {transform:translateY(0);opacity:.45;}35% {transform:translateY(-3px);opacity:1;}}
+@media (prefers-reduced-motion:reduce) {.working-bubbles>span {animation:none;opacity:.7;}}
+@container (max-width:280px) {
+  .detail-field:has(select) {flex-wrap:wrap;gap:0;}
+  .detail-field select {width:100%;max-width:100%;}
+}
 @import "@xterm/xterm/css/xterm.css";
 
 /* The palette from the design canvas: warm paper, one green for what
