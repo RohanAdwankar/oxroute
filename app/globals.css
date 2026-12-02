@@ -77,9 +77,6 @@ html[data-scale-panes="on"] [data-task-panel] {
     --pane-x: 8px;
     --row-y: 5px;
   }
-  [data-message-time] {
-    display: none;
-  }
 }
 
 @container agent-pane (max-width: 320px) {
@@ -342,7 +339,7 @@ html[data-next-action-layout="stacked"] .next-choices button { min-height: 6rem;
 html[data-next-action-layout="stacked"] .next-choices button span { display: block; font-size: 16px; font-weight: 500; }
 html[data-next-action-layout="stacked"] .next-choices button span + span { margin-top: .25rem; font-size: 14px; font-weight: 400; line-height: 1.625; color: var(--color-mid); }
 
-[data-message-time] { width: calc(34px * var(--text-scale, 1)); }
+[data-message-time] { min-width: 3.25em; width: max-content; }
 
 /* Display equations scroll independently at narrow widths. */
 mjx-container[display="true"] { display: block; overflow-x: auto; max-width: 100%; padding-block: .25em; }
