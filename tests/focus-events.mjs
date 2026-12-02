@@ -13,7 +13,7 @@ const pause=ms=>new Promise(done=>setTimeout(done,ms));
 const until=async(check,label)=>{for(let n=0;n<200;n++){if(await check())return;await pause(50);}assert.fail(label);};
 const transport=createServer(),rpc=new WebSocketServer({server:transport}),rpcPort=await listen(transport);
 let serial=0,focusThread='',rejectFocus=false,rejected=0,interrupts=0;
-const turns=[],steers=[],sessions=new Map();let rejectSteer=false,holdFocusResume=false,resumeGate;
+const turns=[],steers=[],sessions=new Map(),nativeConnections=new Map();let rejectSteer=false,holdFocusResume=false,resumeGate;
 const send=(socket,method,params)=>{if(socket.readyState===1)socket.send(JSON.stringify({method,params}));};
 const finish=(threadId,status='completed',notify=true)=>{
  const current=sessions.get(threadId);current.turn.status=status;
@@ -23,7 +23,7 @@ const finish=(threadId,status='completed',notify=true)=>{
 rpc.on('connection',socket=>socket.on('message',raw=>{
  const {id,method,params={}}=JSON.parse(raw);if(id===undefined)return;
  let result={};
- if(method==='thread/start')result={thread:{id:`session-${++serial}`}};
+ if(method==='thread/start'){result={thread:{id:`session-${++serial}`}};nativeConnections.set(result.thread.id,params.config?.['mcp_servers.oxroute_internal']);}
  if(method==='thread/resume'){
   const saved=sessions.get(params.threadId);if(saved)saved.socket=socket;
   result={thread:{id:params.threadId,turns:saved?[saved.turn]:[]}};
@@ -89,6 +89,11 @@ try{
  assert.deepEqual((await api('/api/focus/inbox')).items,[record],'Retries retain one local draft');
  const inbox=await api('/api/focus/inbox');assert.equal(inbox.total,1);assert.equal(inbox.pendingCount,1);assert.equal(inbox.nextOffset,null);assert.deepEqual(inbox.coverage,{},'Manual observation checkpoints cannot certify collection coverage');
  assert.deepEqual((await api('/api/focus/inbox?offset=100')).items,[],'Inbox pagination is available through the daemon API');
+ const receipt=workerHistory.find(entry=>entry.kind==='coordination');assert.ok(receipt);
+ const rejectedBatch=await fetch(base+'/api/focus/inbox',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({agentId:focus.id,items:[{...record,summary:'Candidate replacement'},{...record,itemId:'other-observation',state:'no_response_needed',resolutionEntries:[receipt.id]}],checkpoints:{outlook:'candidate-position'}})});
+ assert.equal(rejectedBatch.status,400,'Internal receipts are ineligible resolution evidence');
+ const errorBody=await rejectedBatch.text();assert.ok(Buffer.byteLength(errorBody)<=4096);const failure=JSON.parse(errorBody);assert.equal(typeof failure.error,'string');assert.ok(failure.error.length>0,'HTTP failure retains a diagnostic body');
+ const unchanged=await api('/api/focus/inbox');assert.deepEqual(unchanged.items,[record],'An ineligible member cannot partially replace another observation');assert.deepEqual(unchanged.checkpoints,update.checkpoints,'A rejected batch cannot advance collection checkpoints');
  const evidence=(await api(`/api/agents/${workers[0].agent.id}`)).timeline.find(entry=>entry.kind==='you');
  const conditional={...record,itemId:'conditional-request',state:'no_response_needed',summary:'Accepted route awaits external wording; an alternative route retains its confirmation prerequisite.',draft:null,resolutionEntries:[evidence.id]};
  await api('/api/focus/inbox',{agentId:focus.id,items:[conditional]},'PUT');
@@ -145,7 +150,7 @@ try{
  const policy=JSON.parse(policyLine.slice(policyLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(focusTurns().every(turn=>turn.input.some(input=>input.text?.includes(policy))),'Every Focus turn receives the maintained canonical inbox and decision policy unchanged');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(policy)),`${scope} turns retain the same canonical policy`);
- for(const name of ['BEHAVIOR_MAINTENANCE_GUIDANCE','ARTIFACT_CONTEXT_GUIDANCE','INTERFACE_GUIDANCE','PUBLICATION_EVIDENCE_GUIDANCE','OUTCOME_VALIDATION_GUIDANCE','OUTCOME_OWNERSHIP_GUIDANCE']){
+ for(const name of ['FOCUS_INBOX_WRITE_GUIDANCE','BEHAVIOR_MAINTENANCE_GUIDANCE','ARTIFACT_CONTEXT_GUIDANCE','INTERFACE_GUIDANCE','PUBLICATION_EVIDENCE_GUIDANCE','OUTCOME_VALIDATION_GUIDANCE','OUTCOME_OWNERSHIP_GUIDANCE']){
   const line=source.split('\n').find(line=>line.startsWith(`const ${name}:`));const instruction=JSON.parse(line.slice(line.indexOf('=')+1).trim().slice(0,-1));
   if(name==='INTERFACE_GUIDANCE')assert.ok((await readFile(new URL('../AGENTS.md',import.meta.url),'utf8')).includes(instruction.trim()),'Runtime interface guidance matches the maintained repository instructions');
   for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(instruction)),`${scope} turns retain canonical ${name}`);
@@ -163,6 +168,24 @@ try{
  const notePolicy=JSON.parse(noteLine.slice(noteLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(turns.every(turn=>turn.input.some(input=>input.text?.includes(notePolicy))),'Focus and owner turns receive the same dedicated note write/readback contract');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(notePolicy)),`${scope} turns retain canonical note persistence guidance`);
+ const coordination=turn=>turn.input.find(input=>input.text?.startsWith('Prefer oxroute_internal'))?.text;
+  const coordinationSource=await readFile(new URL('../crates/oxroute-core/src/hub/tools.rs',import.meta.url),'utf8');
+  const coordinationLine=coordinationSource.split('\n').find(line=>line.includes('const COORDINATION_DELIVERY_GUIDANCE:'));
+  assert.ok(coordinationLine,'Maintained coordination guidance is present before runtime comparison');
+  const coordinationPolicy=JSON.parse(coordinationLine.slice(coordinationLine.indexOf('=')+1).trim().slice(0,-1));
+ for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]]){
+   assert.ok(coordination(turn)?.includes(coordinationPolicy),`${scope} turns retain the canonical outgoing-operation identity and delivery contract`);
+   const connection=nativeConnections.get(turn.threadId);assert.ok(connection,`${scope} native tool connection is present`);
+   const response=await fetch(connection.url,{method:'POST',headers:{'content-type':'application/json',authorization:connection.http_headers.Authorization},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list',params:{}})});assert.ok(response.ok);
+   const tool=(await response.json()).result.tools.find(tool=>tool.name==='prioritize_tasks');
+   const fields=tool.inputSchema.properties.items.items.properties;
+   for(const field of ['nextAction','reason','humanReason','unblocks'])assert.deepEqual([fields[field].minLength,fields[field].maxLength],[1,160],`${scope} exposes ${field} bounds`);
+   assert.ok(tool.description.includes(String(fields.nextAction.maxLength))&&tool.description.includes('Unicode'),`${scope} tool discovery explains Unicode character limits`);
+   assert.deepEqual([fields.evidenceEntryIds.minItems,fields.evidenceEntryIds.maxItems],[1,10],`${scope} exposes evidence count bounds`);
+   for(const owner of ['task owner','blocker owner','Focus','review'])assert.ok(fields.evidenceEntryIds.description.includes(owner),`${scope} exposes evidence ownership for ${owner}`);
+  assert.ok(coordination(turn)?.includes(`agentId set to your own session ${focus.id}, targetId set to the intended other conversation's verified ID`),`${scope} Focus coordination guidance targets another conversation`);
+ }
+ assert.ok(turns.some(turn=>turn.threadId!==focusThread&&coordination(turn)?.includes(`targetId set to ${focus.id},`)),'Worker reports retain their supported Focus destination');
  const deliveryLine=hubSource.split('\n').find(line=>line.startsWith('const ARTIFACT_DELIVERY_GUIDANCE:'));
  const deliveryPolicy=JSON.parse(deliveryLine.slice(deliveryLine.indexOf('=')+1).trim().slice(0,-1));
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(deliveryPolicy)),`${scope} turns receive canonical delivery preferences and private evidence guidance`);
@@ -171,7 +194,13 @@ try{
  const intakePolicy=JSON.parse(intakeLine.slice(intakeLine.indexOf('=')+1).trim().slice(0,-1));
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(intakePolicy)),`${scope} turns receive canonical scoped intake guidance`);
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(responsePolicy)),`${scope} turns receive canonical consent response controls and scope guidance`);
+ const assessment=await api('/api/tasks',{agentId:focus.id,text:'Retained assessment'});
+ const savedNote=await api(`/api/tasks/${assessment.id}/notes`,{agentId:focus.id,text:'Current inspection retained with source context.'});
+ const retainedNote=(await api('/api/task-notes')).find(note=>note.id===savedNote.id);
+ assert.deepEqual(retainedNote,savedNote);assert.equal(retainedNote.taskId,assessment.id);assert.equal(retainedNote.agentId,focus.id);assert.equal(retainedNote.text,'Current inspection retained with source context.');
+ assert.deepEqual((await api('/api/tasks')).find(task=>task.id===assessment.id),assessment,'Internal note persistence preserves the owning task state');
  console.log(`Canonical inbox and decision policy captured unchanged in automatic, event and direct turns (${focusTurns().length} total).`);
+  console.log('Native priority tool discovery exposes the existing nonblank Unicode character bounds in automatic, event and direct turns.');
  console.log('Direct requests take priority across a gated runtime resume, retain visible responses and scoped input, then resume durable background events without false fleet labels.');
  console.log('Urgent steering arrives once within the active turn, keeps internal provenance, and lost acknowledgements survive restart without replay.');
  console.log('Real daemon passed completion/failure/stop coalescing, busy queuing, restart and failed-acceptance recovery, dedup/self-loop checks, durable local drafts and read-only prompt boundaries.');

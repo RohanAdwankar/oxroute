@@ -1,0 +1,116 @@
+# Diagnostic Output
+
+Capture structured API, native and CLI JSON responses privately before any tool
+stdout, including filtered reads and shell wrappers. Request filters do not bound
+response size or remove sibling collections. Inspect the exact nested schema and
+collection counts first, then select needed rows and scalar fields from one
+decoded representation.
+Shape probes obey the same budgets. Dynamic object keys are record data rather
+than fixed schema fields: use map counts and select only relevant bounded keys
+when needed, checking cardinality and total serialized bytes before emission.
+Selecting a parent map also selects all its descendants. A short sibling text
+block does not bound a structured object. Apply explicit collection and complete
+serialized-byte budgets before emitting the selected output. Bound each selected
+record's text as well, including task notes, then check the aggregate across all
+records and output blocks; selecting fields alone does not bound their values.
+Terminal output caps and presentation truncation operate too late to provide
+this preflight.
+
+Before preparing a private input replacement, inspect destination existence and
+current contents. Represent an existing-path replacement as one update; never
+submit contradictory or duplicate operations for the same path, such as deleting
+and adding it in one patch. For recurring structured observations, reuse a
+validated private writer that serializes the complete value once with
+`JSON.stringify` and writes it in one operation after that inspection, instead of
+assembling patches or interpolating payloads into shell code. Preserve unrelated
+fields and permissions, and read back the intended value after writing.
+
+Before executing generated orchestration, save the complete program privately and
+syntax-check it without executing reads, projections or emissions. Use the
+intended runtime and module mode, including for native orchestration snippets;
+for V8 JavaScript modules, `node --check --input-type=module < PRIVATE_JS` checks
+syntax without running the program. Separately verify host API availability.
+Check the complete assembled program again after edits, rather than only its
+fragments. Prefer straightforward statements and reuse validated scaffolding.
+
+For generated Node programs and Bash wrappers, use the internal checked-file
+runner instead of separate ad hoc check/execute commands:
+
+```sh
+node scripts/run-diagnostic.mjs PRIVATE_PROGRAM.mjs PRIVATE_DIRECTORY 65536 262144
+```
+
+The final arguments explicitly bound program bytes and captured bytes per phase.
+Use `.mjs` or `.cjs` for Node module mode, or `.sh` for Bash (`bash -n`). The
+runner creates an owner-only private snapshot, checks it with its selected
+runtime, verifies its bytes are unchanged, and executes that same file once only
+if the check succeeds.
+The current working directory and environment are inherited. Resolve imports and
+input files from verified absolute paths: the snapshot lives in its own directory.
+This runner executes Node or Bash programs; native host operations still run in
+their original host after their separate parse-only check.
+
+The bounded receipt names a subdirectory under `PRIVATE_DIRECTORY` containing the
+complete program, detailed receipt and private stdout/stderr logs. Raw logs never
+reach tool output. HTTP wrappers should capture bodies with `curl -o` into
+execution-owned private files, verify transport/HTTP status and expected content
+before parsing, then use the existing projection helper; apply the same private
+capture to error bodies. Use a fresh private capture directory per execution on
+storage with verified free capacity, rather than shared temporary filenames.
+On a failed write, preserve the original filesystem error and stop dependent
+parsing or persistence claims. Inspect the destination mount's free space and
+inodes; an empty or partial file after `ENOSPC` does not establish malformed data
+or denied access. Use available authorized storage and verify complete writes by
+readback. Clean up only verified obsolete scratch owned by the current workflow;
+preserve unrelated artifacts and history, and verify capacity before reporting
+space restored.
+Excess log bytes are discarded and `outputComplete` becomes false; the process
+continues so output limits cannot interrupt an in-flight mutation. Its exit status is retained separately from capture completeness.
+Inspect/project private logs with the existing helper before emission. Incomplete
+capture is not a reason to replay an already executed mutation. The runner is an
+opt-in internal workflow, not a product command or a global execution interceptor.
+
+Import `projectDiagnostic` from `scripts/project-diagnostic.mjs` in Node. In a
+restricted orchestration runtime, load its self-contained function body from that
+maintained source into the caller; it requires no Node or browser globals.
+Initialize it from that source for each execution lifecycle, or positively verify
+a cached callable before reuse. A transient tool store is not durable
+initialization: a missing or non-callable cached value requires loading the same
+maintained function before source reads or emission. Retain raw native results
+privately for later shape-informed selection. Turn-local tool stores are
+disposable caches, never cross-turn prerequisites. Before dereferencing any
+cached value, verify both its existence and expected shape. Recover required
+state from inspected durable source or a bounded private file when a cache is
+absent or incompatible; do not depend on a previous turn having initialized it.
+
+```js
+const shape = projectDiagnostic(raw, value => ({
+  structured: typeof value.structuredContent,
+  contentCount: Array.isArray(value.content) ? value.content.length : 0,
+}), {bytes: 1000, items: 10});
+text(shape);
+```
+
+After inspecting the actual schema, decode one representation once and supply an
+explicit selector for that schema. Combine every intended diagnostic value into
+one projection and call `text()` only after `projectDiagnostic` returns. The
+function checks nested array/map cardinality and the complete serialized UTF-8
+size before returning any output. Keep recursive tool content and binary payloads
+out of the selection. Preserve requested artifact delivery separately.
+
+For shell searches, capture `rg --json` to a private file before printing anything.
+Convert its JSON lines privately to a JSON array, inspect bounded field metadata,
+then run the same file selector helper with explicit byte/cardinality budgets:
+
+```sh
+node scripts/project-diagnostic.mjs PRIVATE_JSON 'EXPLICIT_JQ_SELECTOR' 4000 20
+```
+
+Select filenames and line numbers before reading matching content. A match count
+or short neighboring line does not bound a long matching line. If a selected
+whole line exceeds the budget, select a smaller relevant field or use a separate
+bounded source read. Rejected emissions produce no partial source output.
+
+This is a reusable caller preflight, not a global tool-transport interceptor.
+Callers must route their complete intended text emission through it. Provider
+access, source exclusions and ordinary artifact delivery remain unchanged.

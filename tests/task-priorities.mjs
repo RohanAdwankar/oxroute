@@ -52,6 +52,15 @@ try {
  assert.equal(current.find(t=>t.id===published.id).status,'done');assert.equal(current.find(t=>t.id===closed.id).status,'complete');
  const mcp=async(name,args)=>{const r=await fetch(native+`/api/agent-tools/${focus.id}`,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer fixture-token'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});assert.ok(r.ok);return(await r.json()).result;};
  assert.deepEqual((await mcp('prioritize_tasks',order)).structuredContent,receipt,'Native and HTTP paths share durable receipts');
+ // Measure characters across ASCII and non-BMP text, while keeping each context field independent.
+ for(const field of ['nextAction','reason','humanReason','unblocks'])for(const value of ['', ' '.repeat(160), 'a'.repeat(161), '🧩'.repeat(161), '🧩'.repeat(160)]){
+  const current=await api('/api/focus/task-priorities');
+  const result=await mcp('prioritize_tasks',{requestId:crypto.randomUUID(),focusContextEntryId:current.review.focusContextEntryId,items:[{...order.items[0],basis:current.priorities[urgent.id].basis,[field]:value}]});
+  assert.equal(result.isError===true,!value.trim()||[...value].length>160,`${field} uses nonblank Unicode character bounds`);
+  if(!result.isError)assert.equal((await api('/api/focus/task-priorities')).priorities[urgent.id].recommendation[field],value,'Accepted context is preserved verbatim');
+ }
+ const afterBounds=await api('/api/focus/task-priorities');
+ await mcp('prioritize_tasks',{...order,requestId:crypto.randomUUID(),focusContextEntryId:afterBounds.review.focusContextEntryId,items:order.items.map(item=>({...item,basis:afterBounds.priorities[item.taskId].basis}))});
  browser=await(process.env.BROWSER==='webkit'?webkit:chromium).launch(process.env.BROWSER_EXECUTABLE?{executablePath:process.env.BROWSER_EXECUTABLE}:{});
  const quoteTitle=async(page,title,start,end,screenshot,touch=false)=>{
   await title.scrollIntoViewIfNeeded();

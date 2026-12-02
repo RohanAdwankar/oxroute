@@ -1,7 +1,7 @@
 // Real disposable daemon and SQLite recovery, using a credential-free local harness.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {resolve,join} from 'node:path';
 import {createRequire} from 'node:module';
@@ -67,6 +67,10 @@ try {
  };
  assert.equal((await mcp('initialize',{protocolVersion:'2025-03-26'})).serverInfo.name,'oxroute');
  const advertised=(await mcp('tools/list')).tools;assert.ok(advertised.some(tool=>tool.name==='read_conversation'));
+ const coordinationLine=(await readFile(new URL('../crates/oxroute-core/src/hub/tools.rs',import.meta.url),'utf8')).split('\n').find(line=>line.includes('const COORDINATION_DELIVERY_GUIDANCE:'));
+ assert.ok(coordinationLine,'Maintained coordination guidance is present before native discovery comparison');
+ const coordinationPolicy=JSON.parse(coordinationLine.slice(coordinationLine.indexOf('=')+1).trim().slice(0,-1));
+ assert.ok(advertised.find(tool=>tool.name==='send_agent_message').description.includes(coordinationPolicy),'Native tool discovery retains the canonical outgoing-operation identity and delivery contract');
  const publicationFields=advertised.find(tool=>tool.name==='publish_focus_update').inputSchema.properties;
  const provenanceFields=['sourceAgentId','sourceRequestEntryId','sourceContextEntryId','revisionEntryId','evidenceEntryIds','taskId'];
  for(const field of provenanceFields)assert.ok(publicationFields[field].description?.trim(),field+' exposes its publication provenance contract');
@@ -125,12 +129,19 @@ try {
  }
  const focusConnection=opened.find(value=>value.thread===focusThread).config['mcp_servers.oxroute_internal'];
  const named=await api('/api/agents',{}),naming={targetId:named.id,text:'Inspect existing artifact evidence.',requestId:crypto.randomUUID(),title:'Artifact evidence'};
- const focusSend=async()=>{const response=await fetch(focusConnection.url,{method:'POST',headers:{'content-type':'application/json',authorization:focusConnection.http_headers.Authorization},body:JSON.stringify({jsonrpc:'2.0',id:++serial,method:'tools/call',params:{name:'send_agent_message',arguments:naming}})});assert.ok(response.ok);return(await response.json()).result;};
+ const focusSend=async(arguments_=naming)=>{const response=await fetch(focusConnection.url,{method:'POST',headers:{'content-type':'application/json',authorization:focusConnection.http_headers.Authorization},body:JSON.stringify({jsonrpc:'2.0',id:++serial,method:'tools/call',params:{name:'send_agent_message',arguments:arguments_}})});assert.ok(response.ok);return(await response.json()).result;};
  assert.equal((await focusSend()).structuredContent.delivery.recipientTitle,'Artifact evidence','Authenticated native coordination can set a title without another call');
  await api('/api/rename',{agent:named.id,name:'Preferred artifact title'});await focusSend();
  assert.equal((await api(`/api/agents/${named.id}`)).agent.name,'Preferred artifact title');
  await stop();daemon=start();await healthy();await focusSend();
  assert.equal((await api(`/api/agents/${named.id}`)).agent.name,'Preferred artifact title','Persisted request identity prevents stale naming after restart');
+ const forwarded={targetId:named.id,text:message.text,requestId:crypto.randomUUID()};
+ assert.equal((await focusSend({...forwarded,requestId:message.requestId})).isError,true,'Forwarding is distinct from retrying the incoming operation');
+ assert.ok(['queued','completed'].includes((await focusSend(forwarded)).structuredContent.status));
+ await focusSend(forwarded);
+ const forwards=(await api(`/api/agents/${named.id}`)).timeline.filter(entry=>entry.requestId===forwarded.requestId);
+ assert.equal(forwards.length,1,'Identical outgoing retries retain one forwarded message');
+ assert.equal(forwards[0].origin,focus.id);assert.equal(forwards[0].kind,'coordination');
  const active=await worker(),completed=await worker(),started=turns.length,previousResumes=resumes;
  for(const value of [active,completed]){
   send(sessions.get(value.thread).socket,'turn/started',{threadId:value.thread,turn:sessions.get(value.thread).turn});
