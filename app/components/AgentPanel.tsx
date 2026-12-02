@@ -1392,7 +1392,7 @@ const Message = memo(function Message({
   // Keep that ID for navigation instead of repeating it as visible text.
   const workerSuffix = ` to ${entry.detail}`;
   const delegated = isDelegation(entry);
-  const fold = entry.kind === "coordination";
+  const fold = entry.kind === "coordination" || entry.kind === "audit";
   const content = (
         <div
           key={entry.id}
@@ -1465,10 +1465,10 @@ const Message = memo(function Message({
           )}
         </div>
       );
-  return fold ? <details data-entry={entry.id} data-internal-update className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
+  return fold ? <details data-entry={entry.id} data-internal-update={entry.kind === "coordination" || undefined} data-interface-action={entry.kind === "audit" || undefined} className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 text-[10.5px] text-faint marker:content-none hover:text-mid">
       <TimelineTime at={entry.at} previousAt={previousAt} className="mr-1" />
-      <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>Internal update</span>
+      <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>{entry.kind === "audit" ? "Interface action" : "Internal update"}</span>
       {entry.origin && <CoordinationSource origin={entry.origin} onOpen={onOpenAgent} />}
     </summary>
     <div className="min-w-0 pl-[46px]">{content}</div>

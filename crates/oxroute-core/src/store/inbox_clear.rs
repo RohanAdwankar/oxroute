@@ -21,8 +21,7 @@ impl Store {
             if let Some((boundary,count))=prior {anyhow::ensure!(boundary==through,"dismissal requestId belongs to another snapshot");return Ok(count);}
             let current:i64=tx.query_row("SELECT COALESCE(MAX(sequence),0) FROM inbox_arrivals",[],|r|r.get(0))?;
             anyhow::ensure!(through>=0&&through<=current,"invalid Inbox snapshot boundary");
-            tx.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,'you','Clear pending Inbox arrivals',?3,?4)",params![focus,crate::model::now(),serde_json::json!({"through":through}).to_string(),request])?;
-            let entry=tx.last_insert_rowid();
+            let entry=record_audit(&tx,focus,"Clear pending Inbox arrivals",&serde_json::json!({"through":through}).to_string(),request)?;
             tx.execute("UPDATE inbox_arrivals SET dismissed_by=?2 WHERE sequence<=?1 AND signal_id IN (SELECT id FROM signals WHERE state='waiting' AND NOT EXISTS(SELECT 1 FROM inbox_context_submissions q WHERE q.signal_id=signals.id AND q.revision=signals.revision))",params![through,entry])?;
             let count=tx.execute("UPDATE signals SET state='done',outcome='dismissed' WHERE state='waiting' AND id IN (SELECT signal_id FROM inbox_arrivals WHERE dismissed_by=?1)",[entry])?;
             tx.execute("INSERT INTO inbox_dismissals VALUES(?1,?2,?3,?4)",params![request,through,entry,count])?;
@@ -35,7 +34,7 @@ impl Store {
 mod tests {
     use super::*;
     #[test]
-    fn clear_is_snapshot_bounded_human_provenanced_and_durable()->Result<()> {
+    fn clear_is_snapshot_bounded_audit_provenanced_and_durable()->Result<()> {
         let root=std::env::temp_dir().join(crate::model::new_id("clear-inbox"));std::fs::create_dir_all(&root)?;let path=root.join("state.sqlite3");
         let store=Store::open(&path)?;
         let message=|id:usize|Signal{id:format!("arrival-{id}"),source:"fixture".into(),conversation:"context".into(),thread_key:id.to_string(),external_id:id.to_string(),author:"source-author".into(),label:"Incoming source".into(),text:"Retained source evidence".into(),attachments:vec![],at:id as f64,root:true};
@@ -46,10 +45,30 @@ mod tests {
         let (_,next,waiting)=store.inbox_snapshot(200)?;assert_eq!(waiting,1);assert!(next>through);assert_eq!(store.inbox_item("arrival-251")?.unwrap().state,InboxState::Waiting,"A concurrent arrival survives");
         assert_eq!(store.clear_inbox("dismissal-request",through,"coordinator")?,251,"A lost response is retried without clearing new messages");
         assert!(store.clear_inbox("dismissal-request",next,"coordinator").is_err());assert!(store.clear_inbox("future-request",next+1,"coordinator").is_err());
-        store.read(|c|{assert_eq!(c.query_row("SELECT count(*) FROM entries WHERE kind='you' AND item_id='dismissal-request'",[],|r|r.get::<_,usize>(0))?,1);assert_eq!(c.query_row("SELECT count(*) FROM signals",[],|r|r.get::<_,usize>(0))?,252);assert_eq!(c.query_row("SELECT count(*) FROM inbox_arrivals WHERE dismissed_by IS NOT NULL",[],|r|r.get::<_,usize>(0))?,251);Ok(())})?;
+        store.read(|c|{assert_eq!(c.query_row("SELECT count(*) FROM entries WHERE kind='audit' AND item_id='dismissal-request'",[],|r|r.get::<_,usize>(0))?,1);assert_eq!(c.query_row("SELECT count(*) FROM entries WHERE kind='you'",[],|r|r.get::<_,usize>(0))?,0);assert_eq!(c.query_row("SELECT count(*) FROM signals",[],|r|r.get::<_,usize>(0))?,252);assert_eq!(c.query_row("SELECT count(*) FROM inbox_arrivals WHERE dismissed_by IS NOT NULL",[],|r|r.get::<_,usize>(0))?,251);Ok(())})?;
+        let original=store.read(|c|Ok(c.query_row("SELECT id,at,text,detail FROM entries WHERE item_id='dismissal-request'",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,f64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?))?;
+        store.with(|c|{c.execute("UPDATE entries SET kind='you' WHERE id=?1",[original.0])?;Ok(())})?;
+        let human=store.add_entry("coordinator",crate::model::now(),EntryKind::You,"Independent actual request","","")?;
         drop(store);let store=Store::open(&path)?;store.put_signal(&message(1))?;assert_eq!(store.inbox_snapshot(200)?.2,1,"Sync and restart do not undo the dismissal");
+        store.read(|c|{assert_eq!(c.query_row("SELECT id,at,text,detail FROM entries WHERE id=?1 AND kind='audit'",[original.0],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,f64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?,original);assert_eq!(c.query_row("SELECT kind FROM entries WHERE id=?1",[human.id],|r|r.get::<_,String>(0))?,"you");Ok(())})?;
         assert_eq!(store.inbox_item("arrival-1")?.unwrap().signal.text,"Retained source evidence");
         assert_eq!(store.clear_inbox("second-click",next,"coordinator")?,1);assert_eq!(store.inbox_snapshot(200)?.2,0);assert_eq!(store.clear_inbox("empty-click",next,"coordinator")?,0);
+        drop(store);std::fs::remove_dir_all(root)?;Ok(())
+    }
+
+    #[test]
+    fn historical_action_identity_controls_attribution()->Result<()> {
+        let root=std::env::temp_dir().join(crate::model::new_id("audit-history"));std::fs::create_dir_all(&root)?;
+        let path=root.join("state.sqlite3");let store=Store::open(&path)?;
+        let mut entries=vec![];
+        for mode in 0..4 {
+            let request=crate::model::new_id("interface");
+            let id=store.with(|c|Ok(c.query_row("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES('coordinator',12,'you','Retained source text','{}',?1) RETURNING id",[&request],|row|row.get::<_,i64>(0))?))?;
+            if mode!=2 {store.set(&format!("inbox-action-audit:{request}"),&match mode {0=>serde_json::json!({"actor":"coordinator"}).to_string(),1=>serde_json::json!({"actor":"other"}).to_string(),_=>"invalid record".into()})?;}
+            entries.push(id);
+        }
+        drop(store);let store=Store::open(&path)?;
+        store.read(|c|{for (index,id) in entries.iter().enumerate(){let kind:String=c.query_row("SELECT kind FROM entries WHERE id=?1",[id],|row|row.get(0))?;assert_eq!(kind,if index==0 {"audit"} else {"you"});}Ok(())})?;
         drop(store);std::fs::remove_dir_all(root)?;Ok(())
     }
 }

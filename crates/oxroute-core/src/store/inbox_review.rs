@@ -157,7 +157,7 @@ impl Store {
             let audit=serde_json::json!({"actor":actor,"at":crate::model::now(),"signal":id,"action":action});
             tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2)",params![format!("inbox-action-audit:{}",action.request_id),audit.to_string()])?;
             if !matches!(action.action.as_str(),"resolve"|"reopen") {
-                tx.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,'you',?3,?4,?5)",params![actor,crate::model::now(),match action.action.as_str(){"draft"=>"Generate local Inbox draft","save_draft"=>"Edit local Inbox draft",_=>"Route Inbox item internally"},detail.to_string(),action.request_id])?;
+                record_audit(&tx,actor,match action.action.as_str(){"draft"=>"Generate local Inbox draft","save_draft"=>"Edit local Inbox draft",_=>"Route Inbox item internally"},&detail.to_string(),&action.request_id)?;
             }
             match action.action.as_str() {
                 "resolve"|"reopen"=>{

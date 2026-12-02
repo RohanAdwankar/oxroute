@@ -275,6 +275,11 @@ pub struct Store {
     path: PathBuf,
 }
 
+fn record_audit(conn: &Connection, actor: &str, text: &str, detail: &str, request: &str) -> Result<i64> {
+    conn.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,?3,?4,?5,?6)",params![actor,crate::model::now(),EntryKind::Audit.as_str(),text,detail,request])?;
+    Ok(conn.last_insert_rowid())
+}
+
 fn migrate(conn: &Connection) -> Result<()> {
     conn.execute("INSERT OR IGNORE INTO inbox_arrivals(signal_id,message_id) SELECT id,external_id FROM signals WHERE source!='slack-inbox'",[])?;
     // Repair admitted legacy refresh times from the durable provider message, without a new arrival.
@@ -430,6 +435,7 @@ WHERE json_extract(f.data,'$.state') IN ('resolved','no_response_needed') AND
         "CREATE INDEX tasks_agent ON tasks (agent_id, status, updated_at DESC)",
         [],
     )?;
+    conn.execute("UPDATE entries SET kind='audit' WHERE kind='you' AND (id IN (SELECT entry_id FROM inbox_dismissals) OR (item_id<>'' AND EXISTS(SELECT 1 FROM kv WHERE key='inbox-action-audit:'||entries.item_id AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.actor')=entries.agent_id)))", [])?;
     Ok(())
 }
 
