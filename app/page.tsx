@@ -233,6 +233,7 @@ export default function Home() {
   const [inboxAt, setInboxAt] = useState(0);
   const [fleetAt, setFleetAt] = useState(0);
   const routingReturn=useRef<{focus:Column;cursor:number;scroll:number}|null>(null);
+  const routingGeneration=useRef(0);
   const routingFocus=useRef<Promise<Agent>|null>(null);
   const ensureRoutingFocus=useCallback(()=>{
     const known=snapshot.agents.find(agent=>agent.id===snapshot.focusAgentId);
@@ -395,6 +396,7 @@ export default function Home() {
   }, []);
 
   const showAgent = useCallback((id: string | null, entry?: number) => {
+    routingGeneration.current++;
     routingReturn.current=null;setRouting(null);setTicked(new Set());
     setFocusOpen(false);
     setOpen(id);
@@ -434,6 +436,7 @@ export default function Home() {
 
   const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;focus:Column;routing:string|null;ticked:Set<string>;url:string;origin:typeof routingReturn.current}|null>(null);
   useEffect(()=>{
+    routingGeneration.current++;
     if(detail.values.navigation==="focus"){
       detailReturn.current={open,panes,focusOpen,entry:focusEntry,focus,routing,ticked:new Set(ticked),url:window.location.href,origin:routingReturn.current};
       routingReturn.current=null;
@@ -590,6 +593,7 @@ export default function Home() {
   // has only just arrived can open the question it brought with it.
   const openRouting = useCallback(
     (item: InboxItem, agents: Agent[]) => {
+      const generation=++routingGeneration.current;
       if(!routingReturn.current)routingReturn.current={focus,cursor:inboxAt,scroll:document.querySelector("[data-inbox-scroll]")?.scrollTop??0};
       setRouting(item.signal.id);
       setTicked(new Set(!item.recommendation && item.suggested ? [item.suggested] : []));
@@ -598,7 +602,7 @@ export default function Home() {
       const ordered=[...agents].sort((a,b)=>Number(b.id===snapshot.focusAgentId)-Number(a.id===snapshot.focusAgentId));
       const at = ordered.findIndex((a) => a.id === item.suggested);
       setFleetAt(at >= 0 ? at : 0);
-      void ensureRoutingFocus().catch(complain);
+      void ensureRoutingFocus().catch(error=>{if(generation===routingGeneration.current)complain(error);});
     },
     [focus,inboxAt,ensureRoutingFocus,complain,snapshot.focusAgentId],
   );
@@ -1090,6 +1094,7 @@ export default function Home() {
   const activeBoard = snapshot.boards.find((board) => board.id === boardId) ?? (boardId ? snapshot.boards[0] : null);
   const knownTags = [...new Set(Object.values(snapshot.tags).flat())].sort();
   const clearRouting = (restore=true) => {
+    routingGeneration.current++;
     setRouting(null);
     setTicked(new Set());
     const previous=routingReturn.current;routingReturn.current=null;
@@ -1149,6 +1154,13 @@ export default function Home() {
     },
     [run, snapshot.inbox,inboxActions.act],
   );
+  const sendToFocus=()=>{
+    if(!selected)return;
+    const generation=routingGeneration.current;
+    void ensureRoutingFocus().then(agent=>{
+      if(generation===routingGeneration.current)sendTo(selected.signal.id,[agent.id]);
+    }).catch(error=>{if(generation===routingGeneration.current)complain(error);});
+  };
 
   const toggle = (id: string) =>
     setTicked((current) => {
@@ -1601,7 +1613,7 @@ export default function Home() {
 
         {selected&&<div data-routing-choices className="flex min-h-0 min-w-0 flex-1">
           <Fleet agents={routingAgents} archivedCount={snapshot.archived.length} showArchived={false} onShowArchived={()=>{}} models={snapshot.models} defaultModel={snapshot.defaultModel} messages={snapshot.messages} tags={snapshot.tags} routing={selected} ticked={ticked} onToggle={toggle} onOpen={chooseAgent} onPin={(id,pinned)=>void run(()=>api.pin(id,pinned))} busy={busy} focusId={snapshot.focusAgentId}
-            onFocus={()=>void ensureRoutingFocus().then(agent=>sendTo(selected.signal.id,[agent.id])).catch(complain)} onCancel={()=>clearRouting()}
+            onFocus={sendToFocus} onCancel={()=>clearRouting()}
             onSend={()=>sendTo(selected.signal.id,[...ticked])} onSpawn={model=>void run(()=>api.routeSpawn(selected.signal.id,model),()=>clearRouting())} onDiscard={()=>void run(()=>api.discard(selected.signal.id),()=>clearRouting())}/>
         </div>}
         <div data-routing-background className="flex min-h-0 min-w-0 flex-1" style={selected?{display:"none"}:undefined}>
