@@ -115,7 +115,9 @@ try{
  await until(async()=>await page.evaluate(()=>!Object.keys(localStorage).some(key=>key.startsWith('oxroute.inboxAction:'))),'Queued resolve/undo did not reconcile');
  assert.ok(['unreviewed','response_needed'].includes((await read('/api/intake/'+incoming.signal)).review.state),'An older acknowledgement cannot overwrite newer reopen intent');
  await page.unroute('**/api/intake/'+incoming.signal+'/action');
- await until(async()=>(await read('/api/state')).inbox.find(i=>i.signal.id===incoming.signal).recommendation,'Prediction missing after review');
+ await post('/api/routing-recommendations/'+incoming.signal,{});
+ await until(async()=>(await read('/api/state')).inbox.find(i=>i.signal.id===incoming.signal).suggested===owner.id,'Current destination prediction missing after review');
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
  const item=(await read('/api/state')).inbox.find(i=>i.signal.id===incoming.signal);
  const stale=body(item,'route',{target:owner.id,recommendationId:item.recommendation.recommendationId+1});
  assert.equal((await fetch(base+'/api/intake/'+incoming.signal+'/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(stale)})).ok,false,'Stale target prediction cannot route');
@@ -148,7 +150,7 @@ try{
  const threadRow=page.locator('[data-inbox-thread='+JSON.stringify(groupKey)+']');await threadRow.waitFor();
  await threadRow.getByRole('button',{name:'Show thread history',exact:true}).click();await threadRow.getByLabel('Thread history',{exact:true}).getByText('First source reply',{exact:true}).waitFor();
  await threadRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();
- const context=page.getByLabel('Conversation context',{exact:true});await until(async()=>(await context.textContent()).includes('Later source reply'),'Thread context did not load');
+ const context=page.getByLabel('Selected source message',{exact:true});await until(async()=>(await context.textContent()).includes('Later source reply'),'Selected source did not load');
  await context.evaluate(node=>{window.threadFlashes=0;window.threadObserver=new MutationObserver(()=>{if(node.textContent.includes('Loading conversation'))window.threadFlashes++;});window.threadObserver.observe(node,{subtree:true,childList:true,characterData:true});});
  for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
   const viewport={width:Math.round(width/zoom),height:Math.round(900/zoom)};await page.setViewportSize(viewport);await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});
@@ -254,6 +256,61 @@ try{
   assert.ok(await action.locator('summary').getByText('Interface action',{exact:true}).isVisible());
   assert.ok(!await action.getByText(audit.text,{exact:true}).isVisible(),'Audit payload stays behind its disclosure');
   await action.locator('summary').click();assert.ok(await action.getByText(audit.text,{exact:true}).isVisible(),'Source/audit history remains inspectable');
+  // Temporary routing uses the original source pane and keeps background drafts mounted.
+  const routingText=Array.from({length:48},(_,i)=>`Observation ${i+1}: retain the complete source and its chronology.`).join('\n');
+  const routingSource=await post('/api/signal',{source:'outlook-inbox',conversation:'layout-account',threadKey:'layout-source',label:'Routing source',text:routingText});
+  await page.goto(`${web}/?agent=${owner.id}`);
+  const retainedComposer=page.locator('[data-agent-panel] [data-composer]');await retainedComposer.waitFor();await retainedComposer.fill('Retained routing draft');
+  if(!await page.locator('[data-task-pane]').isVisible())await page.getByRole('button',{name:'Show or hide tasks',exact:true}).click();
+  const routingRow=page.locator('[data-inbox-item]').filter({has:page.getByText('Routing source',{exact:true})});
+  if(!await routingRow.isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
+  await routingRow.waitFor();
+  const savedUrl=page.url(),savedPreferences=await read('/api/settings'),savedTaskWidth=await page.locator('[data-task-pane]').evaluate(node=>node.style.width);
+  await page.locator('[data-inbox-scroll]').evaluate(node=>node.scrollTop=65);
+  const savedScroll=await page.locator('[data-inbox-scroll]').evaluate(node=>node.scrollTop);
+  const humanBeforeRouting=db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n;
+  await routingRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();
+  const destinations=page.locator('[data-routing-choices]');await destinations.waitFor();
+  assert.equal(await destinations.locator('[data-route-destination]').first().getAttribute('data-route-destination'),focus.id,'Canonical Focus is first among destinations');
+  const routingItem=(await read('/api/state')).inbox.find(item=>item.signal.id===routingSource.signal);
+  const sourcePreview=routingItem.display?.preview??routingItem.signal.text;
+  assert.equal(await page.getByLabel('Selected source message',{exact:true}).textContent(),sourcePreview,'The expanded Inbox retains the authoritative source text and attribution');
+  assert.ok(sourcePreview.includes(routingText),'The selected preview includes the complete original body');
+  assert.equal(await retainedComposer.isVisible(),false,'Unrelated conversation and composer are concealed while routing');
+  assert.equal(await retainedComposer.inputValue(),'Retained routing draft','Temporary routing keeps the original composer mounted');
+  assert.equal(await page.locator('[data-task-pane]').getAttribute('aria-hidden'),'true');
+  await until(async()=>await page.locator('[data-task-pane]').evaluate(node=>node.getBoundingClientRect().left>=innerWidth-1),'Tasks did not slide out of the routing area');
+  for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
+    const viewport={width:Math.round(width/zoom),height:Math.round(900/zoom)};await page.setViewportSize(viewport);await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});
+    const sourcePane=page.locator('[data-inbox-pane]'),sourceBounds=await sourcePane.boundingBox(),choiceBounds=await destinations.boundingBox();
+    assert.ok(sourceBounds&&choiceBounds&&sourceBounds.width>0&&choiceBounds.width>0);
+    for(const bounds of [sourceBounds,choiceBounds])assert.ok(bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Routing panes fit the viewport');
+    assert.ok(await sourcePane.evaluate(node=>node.scrollWidth<=node.clientWidth+1),'Complete source wraps without horizontal clipping');
+    const scroll=page.locator('[data-inbox-scroll]');await scroll.evaluate(node=>node.scrollTop=node.scrollHeight);assert.ok(await scroll.evaluate(node=>node.scrollTop>0),'Long source remains scrollable');
+    for(const name of ['Send to Focus','Exit routing']){const control=destinations.getByRole('button',{name,exact:true});await control.scrollIntoViewIfNeeded();const bounds=await control.boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.x+bounds.width<=viewport.width+1,'Compact route controls remain reachable');}
+    for(const control of await destinations.locator('footer button,footer select').all()){await control.scrollIntoViewIfNeeded();const bounds=await control.boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Send, new conversation, model and discard controls remain reachable');}
+    if(process.env.INBOX_SCREENSHOTS)await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'routing-'+width+'-'+zoom+'.png'),clip:{x:0,y:0,...viewport},captureBeyondViewport:false});
+  }
+  await page.setViewportSize({width:1280,height:900});await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await destinations.getByRole('button',{name:'Exit routing',exact:true}).focus();await page.keyboard.press('Escape');await retainedComposer.waitFor({state:'visible'});
+  assert.equal(page.url(),savedUrl);assert.equal(await retainedComposer.inputValue(),'Retained routing draft');assert.equal(await page.locator('[data-task-pane]').evaluate(node=>node.style.width),savedTaskWidth);
+  assert.equal(await page.locator('[data-inbox-scroll]').evaluate(node=>node.scrollTop),savedScroll,'Escape restores the original source scroll');
+  assert.deepEqual(await read('/api/settings'),savedPreferences,'Temporary routing leaves personal settings unchanged');
+  assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n,humanBeforeRouting,'Opening and cancelling routing cannot submit a source');
+  holdOwner=false;for(const [id,session] of sessions)if(session.turn.status==='inProgress')finish(id);
+  await until(async()=>(await read('/api/agents/'+focus.id)).agent.status!=='working','Fixture destination must settle before asserting model delivery');
+  let heldRoute,releaseRoute;const routeGate=new Promise(done=>releaseRoute=done);
+  await page.route('**/api/intake/'+routingSource.signal+'/action',async route=>{const body=route.request().postDataJSON();if(body.action!=='route_manual')return route.continue();heldRoute=body;await routeGate;await route.continue();});
+  await routingRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();await destinations.getByRole('button',{name:'Send to Focus',exact:true}).click();
+  await until(()=>Boolean(heldRoute),'Eye route did not submit native input');
+  assert.deepEqual(heldRoute.targets,[focus.id]);assert.equal(heldRoute.revision,(await read('/api/intake/'+routingSource.signal)).revision);assert.ok(Array.isArray(heldRoute.members));
+  assert.equal(await routingRow.count(),0,'The submitted exact source leaves waiting while native acceptance is delayed');
+  assert.equal((await read('/api/intake/'+routingSource.signal)).state,'waiting','Native routing cannot be marked accepted before transport acceptance');
+  releaseRoute();await until(async()=>(await read('/api/intake/'+routingSource.signal)).state==='done','Native Focus route has no persisted outcome');
+  await page.unroute('**/api/intake/'+routingSource.signal+'/action');
+  assert.ok((await read('/api/intake/'+routingSource.signal)).agentIds.includes(focus.id));
+  await until(()=>turns.some(turn=>!turn.outputSchema&&JSON.stringify(turn.input).includes(routingSource.signal)),'Native Focus route did not reach actual model input');
+  assert.equal(await retainedComposer.inputValue(),'Retained routing draft');assert.deepEqual(await read('/api/tasks'),originalTasks);
   assert.deepEqual(errors,[]);
  console.log('Accepted context retires exact source revisions with a durable destination link; failed sends, unsent recovery, source replies, later arrivals and explicit reopening remain independent.');
  console.log('Real browser Inbox drag stages exact source context without chat/model action; explicit local submission retains source identity/revisions and quote through native storage and harness input.');

@@ -232,6 +232,17 @@ export default function Home() {
   const [focus, setFocus] = useState<Column>("inbox");
   const [inboxAt, setInboxAt] = useState(0);
   const [fleetAt, setFleetAt] = useState(0);
+  const routingReturn=useRef<{focus:Column;cursor:number;scroll:number}|null>(null);
+  const routingFocus=useRef<Promise<Agent>|null>(null);
+  const ensureRoutingFocus=useCallback(()=>{
+    const known=snapshot.agents.find(agent=>agent.id===snapshot.focusAgentId);
+    if(known)return Promise.resolve(known);
+    if(!routingFocus.current)routingFocus.current=api.openFocus().then(agent=>{
+      setSnapshot(current=>({...current,focusAgentId:agent.id,agents:current.agents.some(item=>item.id===agent.id)?current.agents:[...current.agents,agent]}));
+      return agent;
+    }).finally(()=>{routingFocus.current=null;});
+    return routingFocus.current;
+  },[snapshot.agents,snapshot.focusAgentId]);
   const [taskAt, setTaskAt] = useState(0);
   const [inboxDone, setInboxDone] = useState(false);
   const [taskQuery, setTaskQuery] = useState("");
@@ -384,6 +395,7 @@ export default function Home() {
   }, []);
 
   const showAgent = useCallback((id: string | null, entry?: number) => {
+    routingReturn.current=null;setRouting(null);setTicked(new Set());
     setFocusOpen(false);
     setOpen(id);
     // Opening an agent is walking into it: the keys act on it from here.
@@ -420,15 +432,17 @@ export default function Home() {
     window.history.replaceState(null, "", url);
   };
 
-  const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;focus:Column;routing:string|null;ticked:Set<string>;url:string}|null>(null);
+  const detailReturn=useRef<{open:string|null;panes:string[];focusOpen:boolean;entry:number|null;focus:Column;routing:string|null;ticked:Set<string>;url:string;origin:typeof routingReturn.current}|null>(null);
   useEffect(()=>{
     if(detail.values.navigation==="focus"){
-      detailReturn.current={open,panes,focusOpen,entry:focusEntry,focus,routing,ticked:new Set(ticked),url:window.location.href};
+      detailReturn.current={open,panes,focusOpen,entry:focusEntry,focus,routing,ticked:new Set(ticked),url:window.location.href,origin:routingReturn.current};
+      routingReturn.current=null;
       setRouting(null);setTicked(new Set());
       setOpen(null);setPanes([]);setFocusEntry(null);setFocusOpen(true);setFocus("fleet");
       const url=new URL(window.location.href);url.searchParams.set("view","focus");url.searchParams.delete("agent");url.searchParams.delete("entry");window.history.replaceState(null,"",url);
     }else if(detailReturn.current){
       const previous=detailReturn.current;detailReturn.current=null;
+      routingReturn.current=previous.origin;
       setOpen(previous.open);setPanes(previous.panes);setFocusOpen(previous.focusOpen);setFocusEntry(previous.entry);setFocus(previous.focus);setRouting(previous.routing);setTicked(previous.ticked);window.history.replaceState(null,"",previous.url);
     }
     // Switching presentation preserves the prior source and pane arrangement.
@@ -576,15 +590,17 @@ export default function Home() {
   // has only just arrived can open the question it brought with it.
   const openRouting = useCallback(
     (item: InboxItem, agents: Agent[]) => {
-      showAgent(null);
+      if(!routingReturn.current)routingReturn.current={focus,cursor:inboxAt,scroll:document.querySelector("[data-inbox-scroll]")?.scrollTop??0};
       setRouting(item.signal.id);
       setTicked(new Set(!item.recommendation && item.suggested ? [item.suggested] : []));
       setFocus("fleet");
       // Start on the agent this thread already belongs to, if it has one.
-      const at = agents.findIndex((a) => a.id === item.suggested);
+      const ordered=[...agents].sort((a,b)=>Number(b.id===snapshot.focusAgentId)-Number(a.id===snapshot.focusAgentId));
+      const at = ordered.findIndex((a) => a.id === item.suggested);
       setFleetAt(at >= 0 ? at : 0);
+      void ensureRoutingFocus().catch(complain);
     },
-    [showAgent],
+    [focus,inboxAt,ensureRoutingFocus,complain,snapshot.focusAgentId],
   );
 
   useEffect(() => {
@@ -1062,6 +1078,7 @@ export default function Home() {
   const approveFocusTask = useCallback((task: TaskItem) => void updateTask({...task, status:"complete", blockedByTaskId:""}, "approved", true), [updateTask]);
 
   const selected = snapshot.inbox.find((item) => item.signal.id === routing||item.group?.members.some(member=>member.id===routing)) ?? null;
+  const routingAgents=[...snapshot.agents].sort((a,b)=>Number(b.id===snapshot.focusAgentId)-Number(a.id===snapshot.focusAgentId));
   useEffect(() => {
     if (!routing) return;
     let current = true;
@@ -1072,9 +1089,14 @@ export default function Home() {
   }, [routing, complain]);
   const activeBoard = snapshot.boards.find((board) => board.id === boardId) ?? (boardId ? snapshot.boards[0] : null);
   const knownTags = [...new Set(Object.values(snapshot.tags).flat())].sort();
-  const clearRouting = () => {
+  const clearRouting = (restore=true) => {
     setRouting(null);
     setTicked(new Set());
+    const previous=routingReturn.current;routingReturn.current=null;
+    if(previous&&restore){
+      setFocus(previous.focus);setInboxAt(previous.cursor);
+      requestAnimationFrame(()=>{const element=document.querySelector("[data-inbox-scroll]");if(element)element.scrollTop=previous.scroll;});
+    }
   };
 
   // Deciding one signal is rarely deciding only one, so a settled question
@@ -1083,6 +1105,7 @@ export default function Home() {
   // is the same path a signal you typed in takes.
   const settled = useCallback(
     (signalId: string) => () => {
+      if(routingReturn.current){clearRouting();return;}
       setRouting(null);
       setTicked(new Set());
       const at = snapshot.inbox.findIndex((item) => item.signal.id === signalId);
@@ -1096,7 +1119,7 @@ export default function Home() {
   );
 
   const chooseAgent = (id: string) => {
-    clearRouting();
+    clearRouting(false);
     showAgent(id);
   };
 
@@ -1120,9 +1143,11 @@ export default function Home() {
     (signalId: string, agentIds: string[]) => {
       if (agentIds.length === 0) return;
       const item=snapshot.inbox.find(item=>item.signal.id===signalId||item.group?.members.some(member=>member.id===signalId));
-      void run(() => item?.group?api.inboxAction(item,"route_manual",undefined,crypto.randomUUID(),agentIds):api.routeExisting(signalId, agentIds), settled(signalId));
+      if(!item)return;
+      void run(() => inboxActions.act(item,"route_manual",undefined,agentIds));
+      clearRouting();
     },
-    [run, settled, snapshot.inbox],
+    [run, snapshot.inbox,inboxActions.act],
   );
 
   const toggle = (id: string) =>
@@ -1145,7 +1170,7 @@ export default function Home() {
         return;
       }
 
-      if (focusOpen && focus === "fleet" && !["h", "l", "Escape", "i", "/", "m", "v", "?", "f", "n"].includes(event.key)) return;
+      if (focusOpen && !selected && focus === "fleet" && !["h", "l", "Escape", "i", "/", "m", "v", "?", "f", "n"].includes(event.key)) return;
 
       // With the hints off this is a mouse interface, so a bare letter must
       // not act: n started an agent and m changed how everything routes.
@@ -1164,7 +1189,7 @@ export default function Home() {
         return;
       }
 
-      const fleet = showArchived ? snapshot.archived : snapshot.agents;
+      const fleet = selected ? routingAgents : showArchived ? snapshot.archived : snapshot.agents;
       const here =
         focus === "inbox" ? rows.length : focus === "fleet" ? fleet.length : decisionQueue ? decisionItems.length : tasks.length;
       const move = (delta: number) => {
@@ -1203,9 +1228,9 @@ export default function Home() {
       // column you step into opens, because a column you cannot see is not
       // somewhere you can be.
       const step = (delta: number) => {
-        const columns:readonly Column[]=detail.values.navigation==="focus"?["fleet"]:COLUMNS;
+        const columns:readonly Column[]=selected?["inbox","fleet"]:detail.values.navigation==="focus"?["fleet"]:COLUMNS;
         const next = columns[Math.min(Math.max(columns.indexOf(focus) + delta, 0), columns.length - 1)];
-        if (next === "inbox") setInboxVisible(true);
+        if (next === "inbox"&&!selected) setInboxVisible(true);
         if (next === "tasks") showTasks(true);
         setFocus(next);
       };
@@ -1282,6 +1307,7 @@ export default function Home() {
           return step(event.shiftKey ? -1 : 1);
         case "Escape":
           stop();
+          if(routing){clearRouting();return;}
           if(focusOpen&&decisionId){chooseDecision(null);return;}
           if(detail.values.navigation==="focus")return showFocus();
           if (open || focusOpen) return showAgent(null);
@@ -1519,10 +1545,10 @@ export default function Home() {
         }}
       />
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {inboxOpen && detail.values.navigation==="all" ? (
+      <div data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden">
+        {selected || inboxOpen && detail.values.navigation==="all" ? (
           <>
-            <div className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
+            <div data-inbox-pane className="min-w-0 shrink overflow-hidden" style={selected?undefined:{ width: `min(${inboxWidth}px, 100vw)` }}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
                 items={inboxActions.items}
@@ -1538,12 +1564,13 @@ export default function Home() {
                 waitingCount={snapshot.inboxWaiting==null?undefined:Math.max(0,snapshot.inboxWaiting-inboxActions.waitingDelta)}
                 onClear={() => void run(() => api.clearInbox(snapshot.inboxClearThrough ?? 0), clearRouting)}
                 onRefresh={async () => { try { await api.refreshInbox(); reload(); } catch (error) { complain(error); } }}
-                onCollapse={() => setInboxVisible(false)}
+                onCollapse={() => selected?clearRouting():setInboxVisible(false)}
               />
             </div>
             <div
               role="separator"
               aria-label="resize inbox"
+              hidden={Boolean(selected)}
               aria-orientation="vertical"
               tabIndex={0}
               onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
@@ -1572,6 +1599,12 @@ export default function Home() {
           </>
         ) : null}
 
+        {selected&&<div data-routing-choices className="flex min-h-0 min-w-0 flex-1">
+          <Fleet agents={routingAgents} archivedCount={snapshot.archived.length} showArchived={false} onShowArchived={()=>{}} models={snapshot.models} defaultModel={snapshot.defaultModel} messages={snapshot.messages} tags={snapshot.tags} routing={selected} ticked={ticked} onToggle={toggle} onOpen={chooseAgent} onPin={(id,pinned)=>void run(()=>api.pin(id,pinned))} busy={busy} focusId={snapshot.focusAgentId}
+            onFocus={()=>void ensureRoutingFocus().then(agent=>sendTo(selected.signal.id,[agent.id])).catch(complain)} onCancel={()=>clearRouting()}
+            onSend={()=>sendTo(selected.signal.id,[...ticked])} onSpawn={model=>void run(()=>api.routeSpawn(selected.signal.id,model),()=>clearRouting())} onDiscard={()=>void run(()=>api.discard(selected.signal.id),()=>clearRouting())}/>
+        </div>}
+        <div data-routing-background className="flex min-h-0 min-w-0 flex-1" style={selected?{display:"none"}:undefined}>
         {focusOpen&&(!focusAgentId||!open) ? <section aria-label="Focus" className="min-w-0 flex-1 px-[var(--pane-x)] py-6 text-[13px] text-faint">
           {focusError?<><p role="alert">{focusError}</p><button type="button" aria-label="Retry Focus" title="Retry Focus" className="mt-3 cursor-pointer" onClick={()=>setFocusRetry(value=>value+1)}><Icon name="refresh"/></button></>:<p role="status">Opening Focus…</p>}
         </section> : focusOpen&&decisionId&&decisionItems.length ? <FocusDecisionDeck items={decisionItems} selected={decisionId} onSelect={chooseDecision} onReply={replyToDecision}/> : open ? (
@@ -1728,7 +1761,7 @@ export default function Home() {
                 defaultModel={snapshot.defaultModel}
                 messages={snapshot.messages}
                 tags={snapshot.tags}
-                routing={selected}
+                routing={null}
                 ticked={ticked}
                 busy={busy}
                 onToggle={toggle}
@@ -1750,13 +1783,15 @@ export default function Home() {
             />
           </div>
         )}
+        </div>
 
-        {detail.values.activeAgents&&<WorkingAgents agents={snapshot.agents} onOpen={openConversation}/>}
+        {detail.values.activeAgents&&<div className="contents" style={selected?{display:"none"}:undefined}><WorkingAgents agents={snapshot.agents} onOpen={openConversation}/></div>}
         {tasksOpen && detail.values.navigation==="all" && (
           <>
             <div
               role="separator"
               aria-label="resize tasks"
+              hidden={Boolean(selected)}
               aria-orientation="vertical"
               tabIndex={0}
               onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
@@ -1779,7 +1814,7 @@ export default function Home() {
             >
               <span className="absolute inset-y-0 -left-[4px] w-[8px]" />
             </div>
-            <div data-task-pane className="flex min-h-0 min-w-0 shrink flex-col overflow-hidden" style={{ width: taskWidth, maxWidth: "100vw" }}>
+            <div data-task-pane inert={selected?true:undefined} aria-hidden={selected?true:undefined} className="flex min-h-0 min-w-0 shrink flex-col overflow-hidden motion-safe:transition-transform" style={{ width: taskWidth, maxWidth: "100vw",...(selected?{position:"absolute",right:0,top:0,bottom:0,transform:"translateX(100%)"}:{}) }}>
           <TaskPanel
             tasks={taskItems}
             rows={tasks} priorities={taskPriorities}
