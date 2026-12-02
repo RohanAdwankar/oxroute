@@ -6,7 +6,7 @@ const agent={id:'reading-context',name:'Reading context',backend:'codex',model:'
 const text='Reading content stays at its requested size while navigation labels and source headers retain enough space for their text.';
 const inbox={signal:{id:'source-context',source:'fixture',conversation:'source',threadKey:'thread',externalId:'message',author:'source',label:'Source context',text:'Retain the source request and its navigation.',at:1,attachments:[],root:true},state:'waiting',agentIds:[],suggested:null,outcome:'',review:{state:'response_needed',reason:'Source reply pending'}};
 const state={...fixtureState({mode:'ask',nextActionMode:'ask',nextActionSuggestions:true,automaticTitles:false,automaticTags:false,recommendationLearning:false,defaultModel:'fixture',artifactRoot:'/fixtures/artifacts',sources:[],models:[],backends:[]},[agent]),messages:{[agent.id]:text},inbox:[inbox],inboxWaiting:1};
-const browser=await chromium.launch();let page;const errors=[],consoleErrors=[],unknownReads=new Set();
+const browser=await chromium.launch();let page,snapshotReads=0;const errors=[],consoleErrors=[],unknownReads=new Set();
 try{
  page=await browser.newPage({viewport:{width:1701,height:941}});const writes=[];page.on('pageerror',e=>errors.push(String(e)));page.on('console',message=>{if(message.type()==='error')consoleErrors.push(message.text());});
  await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});
@@ -14,7 +14,7 @@ try{
  await page.route('**/api/version',route=>route.continue());
  await page.route('**/api/settings',route=>route.fulfill({json:fixturePresentation}));
  await page.route('**/api/intake/policies',route=>route.fulfill({json:fixtureIntakeStatus}));
- await page.route('**/api/state',route=>route.fulfill({json:state}));
+ await page.route('**/api/state',route=>{snapshotReads++;return route.fulfill({json:state});});
  for(const path of ['terminals','browsers'])await page.route(`**/api/${path}`,route=>route.fulfill({json:[]}));
  await page.route('**/api/focus',route=>route.fulfill({json:{suggestions:[],feedback:{}}}));
  await page.route('**/api/agents/*',route=>route.fulfill({json:{agent,timeline:[{id:1,agentId:agent.id,kind:'said',text,detail:'',at:1}],delivery:'start'}}));
@@ -39,6 +39,7 @@ try{
  const observations=[];
  for(const width of [1701,390]){
   await page.setViewportSize({width,height:941});await page.goto(`${process.env.TEST_URL}/?agent=${agent.id}`);const composer=page.locator('[data-composer]');await composer.waitFor({state:'attached'});if(!await composer.isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();await composer.fill('Retained reply draft.');
+  await page.waitForLoadState('networkidle',{timeout:3000}).catch(error=>{throw new Error(`Data reads did not settle (${snapshotReads} snapshots): ${error.message}`);});
   if(!await page.locator('[data-inbox-item]').isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
   if(width===1701&&!process.env.HIGH_ZOOM_BASELINE){await page.getByRole('button',{name:'Settings',exact:true}).click();const settings=page.getByRole('dialog',{name:'settings',exact:true});await settings.locator('section').filter({has:page.getByText('Scale panes with width',{exact:true})}).getByRole('button').nth(1).click();await page.keyboard.press('Escape');await settings.waitFor({state:'hidden'});assert.equal(await page.locator('html').getAttribute('data-scale-panes'),'on');}
   await page.keyboard.press('Control+0');const normal=await metrics();

@@ -606,6 +606,8 @@ export default function Home() {
     },
     [focus,inboxAt,ensureRoutingFocus,complain,snapshot.focusAgentId],
   );
+  const routeAfterRefresh=useRef(openRouting);
+  routeAfterRefresh.current=openRouting;
 
   useEffect(() => {
     let live = true;
@@ -639,7 +641,7 @@ export default function Home() {
         landOn.current = null;
         setInboxAt(landed);
         const row = inboxRows(next.inbox, false)[landed];
-        if (row.kind === "item" && row.item.state === "waiting") openRouting(row.item, next.agents);
+        if (row.kind === "item" && row.item.state === "waiting") routeAfterRefresh.current(row.item, next.agents);
         else setFocus("inbox");
       },
       (error: unknown) => live && complain(error),
@@ -652,7 +654,7 @@ export default function Home() {
       live = false;
       if (snapshotUpdates.current === updates) snapshotUpdates.current = null;
     };
-  }, [revision, complain, openRouting, setInboxVisible, pendingSnapshot, reload]);
+  }, [revision, complain, setInboxVisible, pendingSnapshot, reload]);
 
   useEffect(() => {
     if (!tasksOpen || !snapshot.taskNotesDeferred) return;
