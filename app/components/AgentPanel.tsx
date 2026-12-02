@@ -763,7 +763,7 @@ export function AgentPanel({
           space to say what it already said. */}
       {/* Nothing here overflows -- the parts that could truncate themselves --
           and a menu dropping out of a button needs to be allowed out. */}
-      <div data-pane-header className="relative z-20 flex min-h-[var(--bar)] shrink-0 flex-wrap items-center gap-x-[10px] gap-y-1 border-b border-rule py-1 pl-3">
+      <div data-pane-header className="relative z-20 flex min-h-[var(--bar)] shrink-0 flex-wrap items-center gap-x-[10px] gap-y-1 border-b border-rule py-1 pl-3 text-[14px]">
         {paneHandle}
         <button
           type="button"
@@ -796,7 +796,7 @@ export function AgentPanel({
               }
             }}
             aria-label="session title"
-            className="min-w-32 border-b border-edge bg-transparent px-0 py-1 text-[15px] font-semibold outline-none focus:border-ink"
+            className="min-w-32 border-b border-edge bg-transparent px-0 py-1 text-[1em] font-semibold outline-none focus:border-ink"
             style={{ width: `${Math.min(Math.max(nameDraft.length + 1, 12), 42)}ch` }}
           />
         ) : (
@@ -806,7 +806,7 @@ export function AgentPanel({
               setNameDraft(agent.name);
               setRenaming(true);
             }}
-            className={`max-w-[40%] shrink-0 cursor-text truncate text-[16px] font-semibold hover:underline ${agent.status === "working" ? "text-ok" : agent.status === "stalled" ? "text-hold" : ""}`}
+            className={`max-w-[40%] shrink-0 cursor-text truncate text-[1em] font-semibold hover:underline ${agent.status === "working" ? "text-ok" : agent.status === "stalled" ? "text-hold" : ""}`}
             title="rename"
             data-pane-title
           >
@@ -815,7 +815,7 @@ export function AgentPanel({
         )}
         {/* It gives up its width first, but never all of it: what an agent
             is doing now is the thing this line is for. */}
-        <span className="min-w-[86px] flex-1 truncate text-[12.5px] text-faint">
+        <span className="min-w-[86px] flex-1 truncate text-[1em] text-faint">
           {agent.status} {since(agent.updatedAt)} · {agent.backend} ·{" "}
           {/* The model was printed here as a fact about the session. It is a
               decision about the session, and the place you read it is the
@@ -825,7 +825,7 @@ export function AgentPanel({
             onChange={(event) => onModel(event.target.value)}
             aria-label="model"
             title="Model"
-            className="cursor-pointer appearance-none bg-transparent text-[12.5px] text-faint underline decoration-dotted underline-offset-2 hover:text-ink"
+            className="cursor-pointer appearance-none bg-transparent text-[1em] text-faint underline decoration-dotted underline-offset-2 hover:text-ink"
           >
             {models.filter((option) => option.backend === agent.backend).length === 0 && (
               <option value={agent.model}>{agent.model}</option>
