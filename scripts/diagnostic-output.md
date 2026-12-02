@@ -15,6 +15,10 @@ record's text as well, including task notes, then check the aggregate across all
 records and output blocks; selecting fields alone does not bound their values.
 Terminal output caps and presentation truncation operate too late to provide
 this preflight.
+Use a conservative whole-call default of at most 8192 serialized UTF-8 bytes,
+including every emitted block. Split larger diagnostics into independent source
+records or semantic sections before emission; retain raw originals privately.
+This diagnostic default does not limit source access or requested artifact delivery.
 
 Before preparing a private input replacement, inspect destination existence and
 current contents. Represent an existing-path replacement as one update; never
