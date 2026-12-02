@@ -352,3 +352,9 @@ html[data-next-action-layout="stacked"] .next-choices button span + span { margi
 /* Display equations scroll independently at narrow widths. */
 mjx-container[display="true"] { display: block; overflow-x: auto; max-width: 100%; padding-block: .25em; }
 mjx-container svg { display: inline; max-width: none; }
+/* Routing keeps the source and destinations readable without changing saved panes. */
+[data-routing-layout="active"] > [data-inbox-pane] { width: 55%; flex-shrink: 0; }
+@media (max-width: 700px) {
+  [data-routing-layout="active"] { flex-direction: column; }
+  [data-routing-layout="active"] > [data-inbox-pane] { width: 100%; height: 55%; }
+}

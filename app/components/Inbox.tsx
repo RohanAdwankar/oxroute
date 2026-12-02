@@ -85,7 +85,7 @@ export function Inbox({
         </button>
       </div>
 
-      <div className="quiet-scroll min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
+      <div data-inbox-scroll className="quiet-scroll min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
         {items.length === 0 && (
           <p className="px-[18px] py-6 text-[11.5px] text-faint">
             New incoming messages and direct mentions appear here.
@@ -167,7 +167,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
   const row=useRef<HTMLDivElement>(null),dirty=useRef(false);
   const [pending,setPending]=useState(false),[error,setError]=useState("");
   const [draft,setDraft]=useState(storedDraft??""),[draftOpen,setDraftOpen]=useState(Boolean(storedDraft));
-  useEffect(()=>{if(focused)row.current?.scrollIntoView({block:"nearest"});},[focused]);
+  useEffect(()=>{if(selected)row.current?.scrollIntoView({block:"start"});else if(focused)row.current?.scrollIntoView({block:"nearest"});},[focused,selected]);
   useEffect(()=>{
     const local=localStorage.getItem(`oxroute.inboxDraft:${storageId}`);
     if(local!==null){setDraft(local);setDraftOpen(true);dirty.current=local!==(storedDraft??"");}
@@ -202,8 +202,9 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
         <span className="max-w-full shrink-0 tnum border border-rule px-[5px] text-[9.5px] text-mid [overflow-wrap:anywhere]">{signal.source==="outlook-inbox"?"Outlook":signal.source==="slack-inbox"?"Slack":signal.source}</span>
         {(item.display?.label??signal.label)&&<span title={item.display?.label??signal.label} className="min-w-0 max-w-full truncate tnum text-[9.5px] text-faint">{item.display?.label??signal.label}</span>}
       </span>
-      <span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?clip(item.display?.preview??signal.text,130):`${signal.attachments.length} attachment(s)`}</span>
+      {!selected&&<span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?clip(item.display?.preview??signal.text,130):`${signal.attachments.length} attachment(s)`}</span>}
     </button>
+    {selected&&<div tabIndex={0} aria-label="Selected source message" onKeyDown={event=>{if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(event.key))event.stopPropagation();}} className="my-3 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">{item.display?.preview??signal.text}{!signal.text&&`${signal.attachments.length} attachment(s)`}</div>}
     <div className="mt-1 flex min-w-0 items-center gap-1">
       {Boolean(item.group&&item.group.historyCount>1)&&<button type="button" aria-label="Show thread history" aria-expanded={historyOpen} title="Thread history" onClick={()=>setHistoryOpen(open=>!open)} className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-faint"><Icon name="thread" size={12}/>{item.group!.historyCount}</button>}
       {submitted?<ConversationLink id={submitted.agentId} entry={submitted.entryId} title={`Context in ${name(submitted.agentId)}`} aria-label={`Context in ${name(submitted.agentId)}${submissionStatus}`} className="min-w-0 flex-1 truncate text-left tnum text-[10px] text-faint">Context sent{submissionStatus}</ConversationLink>:<button type="button" onClick={()=>onSelect(item)} title={item.suggested?`${item.destination?"Confirmed":"Suggested"} destination: ${name(item.suggested)}. Open routing options.`:item.review?.reason||item.recommendation?.reason||"Open routing options"} className={`min-w-0 flex-1 cursor-pointer truncate text-left tnum text-[10px] ${waiting&&!item.destination&&["response_needed","unreviewed"].includes(status)?"text-hold":"text-faint"}`}>{footer}</button>}
