@@ -149,6 +149,17 @@ try{
  assert.equal(grouped.group.members.length,2);const groupKey=grouped.group.key;
  const threadRow=page.locator('[data-inbox-thread='+JSON.stringify(groupKey)+']');await threadRow.waitFor();
  await threadRow.getByRole('button',{name:'Show thread history',exact:true}).click();await threadRow.getByLabel('Thread history',{exact:true}).getByText('First source reply',{exact:true}).waitFor();
+ // Cancelling while destination identity loads must not submit an old selection later.
+ let focusLookup=false,releaseFocusLookup;const focusGate=new Promise(done=>releaseFocusLookup=done),cancelledRoutes=[];
+ await page.route('**/api/focus/agent',async route=>{if(route.request().method()!=='POST')return route.continue();focusLookup=true;await focusGate;await route.continue();});
+ await page.route('**/api/intake/'+grouped.signal.id+'/action',async route=>{if(route.request().postDataJSON().action==='route_manual')cancelledRoutes.push(route.request().postDataJSON());await route.continue();});
+ await threadRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();await until(()=>focusLookup,'Canonical Focus identity lookup was not held');
+ await page.locator('[data-routing-choices]').getByRole('button',{name:'Send to Focus',exact:true}).first().click();await page.keyboard.press('Escape');
+ const focusResponse=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/focus/agent'&&response.request().method()==='POST');releaseFocusLookup();await(await focusResponse).finished();
+ await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ assert.equal(cancelledRoutes.length,0,'Exiting routing cancels an unsent route while Focus identity is loading');
+ assert.equal((await read('/api/intake/'+grouped.signal.id)).state,'waiting');
+ await page.unroute('**/api/focus/agent');await page.unroute('**/api/intake/'+grouped.signal.id+'/action');
  await threadRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();
  const context=page.getByLabel('Selected source message',{exact:true});await until(async()=>(await context.textContent()).includes('Later source reply'),'Selected source did not load');
  await context.evaluate(node=>{window.threadFlashes=0;window.threadObserver=new MutationObserver(()=>{if(node.textContent.includes('Loading conversation'))window.threadFlashes++;});window.threadObserver.observe(node,{subtree:true,childList:true,characterData:true});});
