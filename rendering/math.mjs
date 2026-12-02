@@ -1,7 +1,8 @@
 import {fromMarkdown} from 'mdast-util-from-markdown';
 import {FindTeX} from 'mathjax-full/js/input/tex/FindTeX.js';
 
-const finder=new FindTeX({inlineMath:[['$','$'],['\\(','\\)']],displayMath:[['$$','$$'],['\\[','\\]']],processEscapes:true,processRefs:false});
+const finder=new FindTeX({inlineMath:[['$','$']],displayMath:[['$$','$$']],processEscapes:true,processRefs:false});
+const explicit=new FindTeX({inlineMath:[['\\(','\\)']],displayMath:[['\\[','\\]']],processEnvironments:false,processEscapes:true,processRefs:false});
 export const texOptions={packages:['base','ams','newcommand','noundefined']};
 
 export function mathParts(source,escapeCurrency=false){
@@ -13,7 +14,7 @@ export function mathParts(source,escapeCurrency=false){
  visit(fromMarkdown(source));
  const parts=[];
  const plain=text=>{if(!text)return;const last=parts.at(-1);if(last&&last.math===undefined)last.text+=text;else parts.push({text});};
- const scan=text=>{
+ const dollars=text=>{
   let offset=0;
   while(offset<text.length){
    const base=offset;let retry=false;
@@ -31,6 +32,16 @@ export function mathParts(source,escapeCurrency=false){
    }
    if(!retry){plain(text.slice(offset));break;}
   }
+ };
+ // Explicit delimiters take precedence over ambiguous currency spans.
+ const scan=text=>{
+  let offset=0;
+  for(const item of explicit.findMath([text])){
+   if(item.display===null)continue;
+   dollars(text.slice(offset,item.start.n));
+   parts.push({text:text.slice(item.start.n,item.end.n),math:item.math,display:item.display});offset=item.end.n;
+  }
+  dollars(text.slice(offset));
  };
  let offset=0;
  for(const [start,end] of literals){scan(source.slice(offset,start));plain(source.slice(start,end));offset=end;}

@@ -807,6 +807,22 @@ mod tests {
         assert_eq!(recorded[7].1["markdown_text"]," after, with `$literal$`.");
         assert!(recorded[5..].iter().all(|(_,body)|body["thread_ts"]=="existing"));
         assert_eq!(&uploads.lock().unwrap().last().unwrap()[..8],b"\x89PNG\r\n\x1a\n");
+        drop(recorded);
+        for (total,services,equipment) in [("4.25M","1.50M","2.75M"),("1,240","400","840")] {
+            let text=format!("**Initial allocation ${total}**.\n\n- Services: **${services}**\n- Equipment: **${equipment}**\n\nKeep *formatting*, `code`, [context](https://example.invalid/) and the $0 reserve.");
+            let before=requests.lock().unwrap().len();
+            let reply=slack.reply(&Target::new(SOURCE,"D1","existing"),&text).await.unwrap();
+            assert_eq!(reply.messages.len(),1,"Formatted currency remains one native Markdown message");
+            let recorded=requests.lock().unwrap();assert_eq!(recorded.len(),before+1);
+            assert_eq!(recorded[before].0,"message");assert_eq!(recorded[before].1["markdown_text"],text);
+            assert_eq!(recorded[before].1["thread_ts"],"existing");
+            assert!(recorded[before].1.get("text").is_none()&&recorded[before].1.get("blocks").is_none(),"Native Markdown is not mixed with conflicting message representations");
+        }
+        let before=requests.lock().unwrap().len();
+        let mixed=r"**Allocation:** $4.25M + $1.50M. Retain \(q^2\). **Reserve:** $0.";
+        assert_eq!(slack.reply(&Target::new(SOURCE,"D1","existing"),mixed).await.unwrap().messages.len(),3);
+        let recorded=requests.lock().unwrap();assert_eq!(recorded[before].1["markdown_text"],"**Allocation:** $4.25M + $1.50M. Retain ");
+        assert_eq!(recorded[before+1].0,"file");assert_eq!(recorded[before+2].1["markdown_text"],". **Reserve:** $0.");
         server.abort();
     }
 

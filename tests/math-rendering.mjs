@@ -34,6 +34,12 @@ for(const text of [
 }
 for(const expression of ['$2+3$','$2 x$','$2 x $','$ 2 + 3 $','$2xy$3','$2 cost$3','$2 cost $now',String.raw`$2 \mathrm{cost} $`,String.raw`$2 \mathrm{cost} $3`])assert.equal(mathParts(expression).filter(part=>part.math!==undefined).length,1,'Numeric inline math remains supported');
 const parts=mathParts(source);
+for(const formula of [String.raw`\(r^2+1\)`,String.raw`\[\frac{r}{s}\]`])for(const amount of ['4.25M','1,240']){
+ const text=`**Allocation:** $${amount} + $0. Retain ${formula}. **Reserve:** $2.`;
+ const selected=mathParts(text);assert.equal(selected.map(part=>part.text).join(''),text);
+ assert.deepEqual(selected.filter(part=>part.math!==undefined).map(part=>part.text),[formula],'Explicit formulas remain independent of surrounding currency');
+}
+for(const formula of [String.raw`$$\begin{aligned} a&=b\\c&=d\end{aligned}$$`,String.raw`\begin{equation} a=b\end{equation}`])assert.equal(mathParts(formula).filter(part=>part.math!==undefined).length,1,'TeX environments retain their outer delimiters');
 assert.equal(parts.map(part=>part.text).join(''),source,'Source partitions round-trip without edits');
 assert.equal(parts.filter(part=>part.math!==undefined).length,4,'Only delimited prose math is selected');
 const normalized=normalizeMath(source);assert.ok(normalized.includes('~~~tex\n\\[literal\\]\n~~~'));assert.ok(normalized.includes('`$code$ \\(literal\\)`'));assert.ok(normalized.includes('[Literal $link$]'));
