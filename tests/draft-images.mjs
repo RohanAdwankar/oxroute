@@ -56,8 +56,8 @@ try{
  await page.getByRole('button',{name:'Show the fleet',exact:true}).click();
  await page.getByRole('tab',{name:agent.name,exact:true}).click();await composer.waitFor();
  await page.getByRole('button',{name:'Annotate clipboard-annotated.png',exact:true}).waitFor();
- await page.getByRole('button',{name:'Send message',exact:true}).click();
- await page.waitForTimeout(150);assert.equal(writes.length,1);
+ const firstDelivery=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/say-attachments'&&response.request().method()==='POST');
+ await page.getByRole('button',{name:'Send message',exact:true}).click();await firstDelivery;assert.equal(writes.length,1);
  assert.equal(writes[0].files.length,1);assert.equal(writes[0].files[0].type,'image/png');
  const marked=await page.evaluate(async encoded=>{
   const image=new Image();image.src='data:image/png;base64,'+encoded;await image.decode();const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.drawImage(image,0,0);const data=ctx.getImageData(0,0,c.width,c.height).data;let count=0;for(let i=0;i<data.length;i+=4)if(data[i]>150&&data[i+1]<100&&data[i+2]<100)count++;return count;
@@ -80,7 +80,8 @@ try{
  }
  await page.setViewportSize({width:1280,height:900});
 
- await page.getByRole('button',{name:'Send the picture',exact:true}).click();await page.waitForTimeout(150);
+ const drawingDelivery=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/say-attachments'&&response.request().method()==='POST');
+ await page.getByRole('button',{name:'Send the picture',exact:true}).click();await drawingDelivery;
  assert.equal(writes.length,2);assert.equal(writes[1].files[0].type,'image/png');
  const styles=await page.evaluate(async encoded=>{
   const image=new Image();image.src='data:image/png;base64,'+encoded;await image.decode();const canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);const data=ctx.getImageData(0,0,canvas.width,canvas.height).data;let red=0,blue=0,green=0;
