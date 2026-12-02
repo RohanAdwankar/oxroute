@@ -18,7 +18,7 @@ try {
   const widePadding = await transcript.evaluate(el => parseFloat(getComputedStyle(el).paddingLeft));
   await pane.evaluate(el => { el.style.maxWidth = '240px'; });
   await page.waitForTimeout(100);
-  assert.equal(await time.isVisible(), false);
+  assert.equal(await time.isVisible(), true,'The first source timestamp remains available in a narrow pane');
   assert.ok(await transcript.evaluate(el => parseFloat(getComputedStyle(el).paddingLeft)) < widePadding);
   await composer.fill('The draft remains usable.');
   assert.equal(await composer.inputValue(), 'The draft remains usable.');

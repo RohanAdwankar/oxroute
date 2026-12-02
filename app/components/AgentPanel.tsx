@@ -140,6 +140,18 @@ function minute(at: number) {
   return clock(at).slice(0, 5);
 }
 
+const preciseTime=new Intl.DateTimeFormat(undefined,{dateStyle:"full",timeStyle:"long"});
+
+function TimelineTime({at,previousAt,className="",from}:{at:number;previousAt?:number;className?:string;from?:number}) {
+  const date=new Date(at*1000),previous=previousAt===undefined?undefined:new Date(previousAt*1000);
+  const show=!previous||date.toDateString()!==previous.toDateString()||minute(at)!==minute(previousAt!);
+  const label=from===undefined||from===at?preciseTime.format(date):`${preciseTime.format(new Date(from*1000))} to ${preciseTime.format(date)}`;
+  return <time data-message-time data-time-visible={show} dateTime={date.toISOString()} title={label} aria-label={label}
+    className={`tnum min-h-[1.5em] shrink-0 text-[10.5px] text-mid ${className}`}>
+    <span className={show?undefined:"opacity-0"}>{minute(at)}</span>
+  </time>;
+}
+
 /**
  * Inside one agent: what came in and what it did, on one timeline, with a
  * box at the bottom that writes straight into it.
@@ -462,7 +474,7 @@ export function AgentPanel({
     target?.scrollIntoView({ block: "center", behavior: "smooth" });
   }, []);
 
-  const renderNotice = useCallback((entry: Entry) => <Message entry={entry} focused={entry.id === highlightedEntry} asked={asked} onJump={jumpTo} onOpenAgent={openAgent} />, [highlightedEntry, asked, jumpTo, openAgent]);
+  const renderNotice = useCallback((entry: Entry,previousAt?:number) => <Message entry={entry} previousAt={previousAt} focused={entry.id === highlightedEntry} asked={asked} onJump={jumpTo} onOpenAgent={openAgent} />, [highlightedEntry, asked, jumpTo, openAgent]);
 
   const tail = view.timeline.at(-1);
   const tailRevision = `${tail?.id ?? ""}:${tail?.text ?? ""}:${tail?.detail ?? ""}:${tail?.output ?? ""}`;
@@ -691,15 +703,18 @@ export function AgentPanel({
   },[view.timeline]);
 
   const renderedTimeline=useMemo(()=>items.map((item, at) => {
+              const previous=items[at-1];
+              const previousAt=previous&&("tools" in previous?previous.tools.at(-1)!.at:previous.entry.at);
               if ("tools" in item) {
                 return <ToolGroup key={`tools-${item.tools[0].id}`} entries={item.tools} showLatest={verbose && at === items.length - 1}
-                  renderNotice={renderNotice} />;
+                  previousAt={previousAt} renderNotice={renderNotice} />;
               }
 
               const entry = item.entry;
               if (entry.kind === "you" && entry.detail.startsWith("review-approval:")) {
                 const approval = JSON.parse(entry.detail.slice("review-approval:".length)) as { id: string; title: string; commit: string; branch: string; base: string };
-                return <div key={entry.id} data-entry={entry.id} role="region" aria-label="Publication approval" className="border-b border-hair py-3">
+                return <div key={entry.id} data-entry={entry.id} role="region" aria-label="Publication approval" className="flex gap-3 border-b border-hair py-3">
+                  <TimelineTime at={entry.at} previousAt={previousAt} />
                   <button aria-label={`Review approved change ${approval.title}`} onClick={() => { setReviewId(approval.id); setReviewingGit(true); setMode("type"); }} className="flex w-full cursor-pointer items-center gap-3 text-left hover:bg-band">
                     <Icon name="tick" />
                     <span className="min-w-0 flex-1 font-semibold">PR approved: {approval.title}</span>
@@ -707,7 +722,8 @@ export function AgentPanel({
                   </button>
                 </div>;
               }
-              if (entry.kind === "review") return <div key={entry.id} data-entry={entry.id} className="border-b border-hair py-3">
+              if (entry.kind === "review") return <div key={entry.id} data-entry={entry.id} className="flex gap-3 border-b border-hair py-3">
+                <TimelineTime at={entry.at} previousAt={previousAt} />
                 <button aria-label={`Review ${entry.text}`} onClick={() => { setReviewId(entry.detail); setReviewingGit(true); setMode("type"); }}
                   className="flex w-full cursor-pointer items-center gap-3 text-left hover:bg-band">
                   <Icon name="diff" />
@@ -719,6 +735,7 @@ export function AgentPanel({
                 <QuoteLinks.Provider key={entry.id} value={quoteLinkValues.get(entry.id) ?? null}><Message
                   key={entry.id}
                   entry={entry}
+                  previousAt={previousAt}
                   focused={entry.id === (focusEntry ?? highlightedEntry)}
                   asked={asked}
                   onJump={jumpTo}
@@ -1237,10 +1254,8 @@ export function AgentPanel({
  */
 /// One tool call, whole: when it ran, what it ran, and whatever it printed.
 ///
-/// The time carries the news. A group that is still being added to looks
-/// the same from one second to the next unless each call says when it
-/// happened, so this column is darker than the summary above it.
-const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice }: { entries: Entry[]; showLatest: boolean; renderNotice: (entry: Entry) => ReactNode }) {
+/// Collapsed activity represents its latest entry; expansion restores each source time.
+const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice, previousAt }: { entries: Entry[]; showLatest: boolean; previousAt?:number; renderNotice: (entry: Entry,previousAt?:number) => ReactNode }) {
   const [open, setOpen] = useState(false);
   const [outputs, setOutputs] = useState<Record<string, string>>({});
   const loaded = useRef(new Map<number, Entry>());
@@ -1276,26 +1291,30 @@ const ToolGroup = memo(function ToolGroup({ entries, showLatest, renderNotice }:
       for (const entry of deferred) pending.current.delete(entry.id);
     });
   }, [visible, attempt]);
-  const tool = (entry: Entry) => !open && entry !== latest ? <div key={entry.id} data-entry={entry.id} /> : entry.kind === "worked" ? <ToolCall key={entry.id} entry={entry} output={outputs[entry.id]} /> : <div key={entry.id}>{renderNotice(entry)}</div>;
+  const tool = (entry: Entry,index:number) => {
+    if(!open&&entry!==latest)return <div key={entry.id} data-entry={entry.id} />;
+    const prior=open?(entries[index-1]?.at??previousAt):(folded.at(-1)?.at??previousAt);
+    return entry.kind==="worked"?<ToolCall key={entry.id} entry={entry} previousAt={prior} output={outputs[entry.id]} />:<div key={entry.id}>{renderNotice(entry,prior)}</div>;
+  };
   return <div className="border-b border-hair py-2">
     {folded.length > 0 && <details className="group" data-fleet-checks={background ? "" : undefined} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-center gap-3 text-[11.5px] text-faint marker:content-none hover:text-mid">
-        {!background && <span data-message-time className="tnum w-[34px] shrink-0 text-[10.5px] text-mid">{minute(folded.at(-1)!.at)}</span>}
+        {open?<span data-message-time aria-hidden="true" className="shrink-0 text-[10.5px] opacity-0">{minute(folded.at(-1)!.at)}</span>:<TimelineTime at={folded.at(-1)!.at} previousAt={previousAt} from={folded[0].at} />}
         <span className="w-2 text-center group-open:rotate-90">›</span>
-        <span>{background ? `${checks ? `${checks} fleet ${checks === 1 ? "check" : "checks"}` : "Fleet activity"}${activities ? ` · ${activities} activity ${activities === 1 ? "item" : "items"}` : ""} · ${minute(entries[0].at)}–${minute(entries.at(-1)!.at)}` : `${folded.length} tool ${folded.length === 1 ? "call" : "calls"}`}</span>
+        <span>{background ? `${checks ? `${checks} fleet ${checks === 1 ? "check" : "checks"}` : "Fleet activity"}${activities ? ` · ${activities} activity ${activities === 1 ? "item" : "items"}` : ""}` : `${folded.length} tool ${folded.length === 1 ? "call" : "calls"}`}</span>
       </summary>
       {(open || background) && <div className="mt-1 flex flex-col">{folded.map(tool)}</div>}
     </details>}
-    {latest && <div className="flex flex-col">{tool(latest)}</div>}
+    {latest && <div className="flex flex-col">{tool(latest,entries.length-1)}</div>}
     {error && <p role="alert" className="text-[12px] text-remove">{error} <button className="cursor-pointer underline" onClick={() => retry(value => value + 1)}>Retry</button></p>}
   </div>;
 });
 
-function ToolCall({ entry, output }: { entry: Entry; output?: string }) {
+function ToolCall({ entry, output, previousAt }: { entry: Entry; output?: string; previousAt?:number }) {
   const printed = entry.outputDeferred ? output : entry.output;
   return (
     <div data-entry={entry.id} className="flex gap-3 border-t border-hair py-[7px] text-[11.5px] leading-[1.45] text-mid">
-      <span data-message-time className="tnum w-[34px] shrink-0 text-[10.5px] text-mid">{minute(entry.at)}</span>
+      <TimelineTime at={entry.at} previousAt={previousAt} />
       <div className="min-w-0 flex-1">
         {entry.text !== "Command" && <span className="mr-2 text-faint">{entry.text}</span>}
         {(["List conversations", "Read conversation", "Send agent message"].includes(entry.text)) ? <details>
@@ -1352,12 +1371,14 @@ function CoordinationSource({origin, onOpen}: {origin: string; onOpen: (id: stri
 /// in. The entry objects are stable between renders, so memo holds.
 const Message = memo(function Message({
   entry,
+  previousAt,
   focused,
   asked,
   onJump,
   onOpenAgent,
 }: {
   entry: Entry;
+  previousAt?:number;
   focused: boolean;
   /// The ids of every question asked, so a question can point at its
   /// neighbours.
@@ -1384,9 +1405,7 @@ const Message = memo(function Message({
             focused ? "bg-band" : "",
           ].join(" ")}
         >
-          {!fold && <span data-message-time className="tnum w-[34px] shrink-0 pt-[3px] text-[10.5px] text-mid">
-            {minute(entry.at)}
-          </span>}
+          {!fold && <TimelineTime at={entry.at} previousAt={previousAt} className="pt-[3px]" />}
           <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
             <div className="flex min-w-0 items-start gap-2 text-[var(--said)] leading-[1.55] break-words">
               {tag && !fold && (
@@ -1448,7 +1467,7 @@ const Message = memo(function Message({
       );
   return fold ? <details data-entry={entry.id} data-internal-update className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 text-[10.5px] text-faint marker:content-none hover:text-mid">
-      <span data-message-time className="tnum mr-1 w-[34px] shrink-0 text-mid">{minute(entry.at)}</span>
+      <TimelineTime at={entry.at} previousAt={previousAt} className="mr-1" />
       <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>Internal update</span>
       {entry.origin && <CoordinationSource origin={entry.origin} onOpen={onOpenAgent} />}
     </summary>
