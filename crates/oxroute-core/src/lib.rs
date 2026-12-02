@@ -29,6 +29,7 @@ pub mod hub;
 pub mod inbox;
 pub mod migrate;
 pub mod model;
+pub mod presentation;
 pub mod naming;
 pub mod next_actions;
 pub mod recommendations;

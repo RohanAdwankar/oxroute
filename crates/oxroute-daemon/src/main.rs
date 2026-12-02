@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 mod git;
 mod documents;
+mod presentation;
 mod merge_watch;
 use std::sync::Arc;
 use std::time::Duration;
@@ -245,6 +246,7 @@ async fn serve() -> Result<()> {
         .route("/api/signal", post(ingest))
         .route("/api/route", post(route))
         .route("/api/inbox/clear", post(clear_inbox))
+        .route("/api/settings", get(presentation::show).post(presentation::change))
         .route("/api/routing-recommendations/{id}", post(routing_recommendation))
         .route("/api/focus", get(focus_queue))
         .route("/api/focus/agent", post(open_focus))
