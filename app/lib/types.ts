@@ -79,6 +79,7 @@ export interface TaskItem {
 }
 
 export interface InboxItem {
+  pendingSubmission?:boolean;
   contextSubmission?:{agentId:string;entryId:number}|null;
   revision?: number;
   contextRevision?: number;
@@ -96,7 +97,8 @@ export interface InboxItem {
   recommendation?: {attention?:string;recommendationId: number; action: "existing" | "spawn" | "discard"; agentIds: string[]; reason: string};
 }
 
-export type InboxActionItem=Pick<InboxItem,"revision"|"contextRevision"|"destination"|"suggested">&{
+export type InboxActionItem=Pick<InboxItem,"revision"|"contextRevision"|"destination">&{
+  suggested?:InboxItem["suggested"];
   signal:Pick<Signal,"id">;
   group?:{members:{id:string;revision:number}[]};
   recommendation?:{recommendationId:number};

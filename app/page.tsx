@@ -823,7 +823,9 @@ export default function Home() {
   const sendMessage = async (id: string, text: string, images: File[], queued: boolean, diffs: import("./lib/drafts").DiffQuote[] = [], requestId = "") => {
     if (sessionStorage.getItem("oxroute.blankAgent") === id) sessionStorage.removeItem("oxroute.blankAgent");
     try {
-      await api.say(id, text, images, queued, diffs, requestId);
+      const sources=diffs.flatMap(diff=>diff.inbox?[{signal:{id:diff.inbox.id},revision:diff.inbox.revision,contextRevision:diff.inbox.contextRevision,group:diff.inbox.members.length?{members:diff.inbox.members}:undefined}]:[]);
+      const submissionId=requestId||crypto.randomUUID();
+      await inboxActions.submit(sources,submissionId,()=>api.say(id, text, images, queued, diffs, submissionId));
     } catch (error) {
       complain(error);
       return false;

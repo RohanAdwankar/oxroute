@@ -189,13 +189,13 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
     catch(error){setError(error instanceof Error?error.message:"Could not update Inbox item");}
     finally{setPending(false);}
   };
-  const footer=status==="resolved"?"Resolved":status==="answered"?"Answered in source":status==="no_response_needed"?"No response needed":waiting?item.suggested?`${item.destination?.blocked?"Paused · ":item.destination?"↳ ":"→ "}${name(item.suggested)}`:item.recommendation?.action==="spawn"?"→ New agent":item.recommendation?.action==="discard"?"→ Dismiss":"not routed yet":item.outcome||"done";
+  const footer=status==="context_submitted"?(item.pendingSubmission?"Sending context":"Context submitted"):status==="resolved"?"Resolved":status==="answered"?"Answered in source":status==="no_response_needed"?"No response needed":waiting?item.suggested?`${item.destination?.blocked?"Paused · ":item.destination?"↳ ":"→ "}${name(item.suggested)}`:item.recommendation?.action==="spawn"?"→ New agent":item.recommendation?.action==="discard"?"→ Dismiss":"not routed yet":item.outcome||"done";
   const submitted=waiting&&item.contextSubmission;
   const submissionStatus=status==="context_submitted"?(item.review?.state==="response_needed"?" · Reply pending":""):` · ${footer}`;
   const canRoute=waiting&&targetAvailable&&!item.destination?.blocked;
   const disabled=busy||pending;
   const actionClass="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-faint hover:text-ink disabled:cursor-default disabled:opacity-30";
-  return <div ref={row} data-inbox-item data-inbox-thread={item.group?.key} aria-current={selected||focused} className={["group min-w-0 w-full border-b border-hair border-l-[3px] py-[13px] pr-[18px] pl-[15px]",selected?"border-l-ink bg-wash":focused?"border-l-edge bg-wash/60":"border-l-transparent hover:bg-paper"].join(" ")}>
+  return <div ref={row} data-inbox-item data-inbox-attention={status} data-inbox-thread={item.group?.key} aria-current={selected||focused} className={["group min-w-0 w-full border-b border-hair border-l-[3px] py-[13px] pr-[18px] pl-[15px]",selected?"border-l-ink bg-wash":focused?"border-l-edge bg-wash/60":"border-l-transparent hover:bg-paper"].join(" ")}>
     <button type="button" draggable onDragStart={event=>startInboxDrag(event,item)} onClick={()=>onSelect(item)} aria-label="Open Inbox item" title="Open or drag source" className="flex min-w-0 w-full cursor-pointer flex-col gap-[5px] text-left">
       <span className="flex min-w-0 max-w-full flex-wrap items-center gap-[7px]">
         <time dateTime={new Date((item.group?.latestAt??signal.at)*1000).toISOString()} title={new Date((item.group?.latestAt??signal.at)*1000).toLocaleString()} className="max-w-full shrink-0 tnum text-[9.5px] text-faint [overflow-wrap:anywhere]">{new Date((item.group?.latestAt??signal.at)*1000).toDateString()===new Date().toDateString()?clock(item.group?.latestAt??signal.at):new Date((item.group?.latestAt??signal.at)*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"})}</time>
