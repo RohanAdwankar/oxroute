@@ -115,6 +115,12 @@ or short neighboring line does not bound a long matching line. If a selected
 whole line exceeds the budget, select a smaller relevant field or use a separate
 bounded source read. Rejected emissions produce no partial source output.
 
+For long text, discover section headings privately and select the current
+authoritative section before selecting its content. Keep historical matches and
+raw search results private; project independent sections separately through the
+same whole-call byte and cardinality guard. Search context windows and terminal
+token caps do not bound aggregate output.
+
 This is a reusable caller preflight, not a global tool-transport interceptor.
 Callers must route their complete intended text emission through it. Provider
 access, source exclusions and ordinary artifact delivery remain unchanged.
