@@ -1,6 +1,6 @@
 // Real disposable daemon and SQLite recovery, using a credential-free local harness.
 import assert from 'node:assert/strict';
-import {createServer} from 'node:http';
+import {createServer,request} from 'node:http';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {resolve,join} from 'node:path';
@@ -112,19 +112,20 @@ try {
  if(process.env.TEST_URL){
   const {chromium}=await import('playwright'),browser=await chromium.launch();
   const page=await browser.newPage({viewport:{width:1280,height:1000}});
+  const proxy=createServer((incoming,response)=>{
+   if(incoming.method!=='GET'){response.setHeader('content-type','application/json');response.end('[]');return;}
+   const url=new URL(incoming.url,incoming.url.startsWith('/api/')&&!incoming.url.startsWith('/api/version')?base:process.env.TEST_URL);
+   const upstream=request(url,{headers:incoming.headers},reply=>{response.writeHead(reply.statusCode,reply.headers);reply.pipe(response);});
+   upstream.on('error',()=>{if(!response.headersSent)response.writeHead(502);response.end();});incoming.pipe(upstream);response.on('close',()=>upstream.destroy());
+  });
+  const preview=`http://127.0.0.1:${await listen(proxy)}`;
   try{
    await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{close(){}};});
-   await page.route('**/api/**',async route=>{
-    const request=route.request(),url=new URL(request.url());
-    if(url.pathname==='/api/version')return route.continue();
-    if(request.method()!=='GET')return route.fulfill({json:[]});
-    return route.fulfill({response:await page.request.get(base+url.pathname+url.search,{headers:request.headers()})});
-   });
-   await page.goto(`${process.env.TEST_URL}/?agent=${focus.id}`);
+   await page.goto(`${preview}/?agent=${focus.id}`);
    await page.locator(`[data-entry="${freshReceipt.entryId}"]`).waitFor();
    assert.equal(await page.locator(`[data-entry="${receipt.entryId}"]`).count(),1);
    if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
-  }finally{await page.unrouteAll({behavior:'wait'});await browser.close();}
+  }finally{await browser.close();await new Promise(done=>proxy.close(done));}
  }
  await stop();runtimeBinary=process.env.TEST_DAEMON;daemon=start();await healthy();assert.deepEqual((await call(duplicate)).structuredContent,receipt,'Visible publication receipts survive restart');
  assert.equal((await visible()).length,1);
