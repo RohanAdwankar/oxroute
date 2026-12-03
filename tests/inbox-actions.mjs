@@ -319,6 +319,34 @@ try{
   assert.notEqual(await page.locator('[data-task-pane]').getAttribute('aria-hidden'),'true','Task navigation leaves routing and restores an interactive pane');
   assert.equal(await page.locator('[data-task-pane]').evaluate(node=>Boolean(node.inert)),false);
   assert.equal(await retainedComposer.inputValue(),'Retained routing draft');
+  const currentOwner=await read('/api/agents/'+owner.id),ownerSession=sessions.get(currentOwner.agent.sessionId);assert.ok(ownerSession);
+  send(ownerSession.socket,'item/started',{threadId:currentOwner.agent.sessionId,item:{id:'routing-activity',type:'commandExecution',status:'inProgress',command:'Inspect current source scope'}});
+  await until(async()=>Boolean((await read('/api/agents/'+owner.id)).agent.activity),'Working activity fixture is not ready');
+  await post('/api/settings',{action:'profile',name:'maximum'});
+  const activitySidebar=page.getByRole('complementary',{name:'Working agents',exact:true});await activitySidebar.waitFor();
+  const maximumSettings=await read('/api/settings');
+  await routingRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();
+  assert.equal(await activitySidebar.isVisible(),true,'Configured working activity remains available while routing');
+  const working=(await read('/api/state')).agents.filter(agent=>agent.status==='working');assert.ok(working.length);
+  assert.equal(await activitySidebar.getByRole('button').count(),working.length);
+  for(const agent of working)if(agent.activity)assert.ok((await activitySidebar.innerText()).includes(agent.activity),'Routing retains actual current activity');
+  for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
+    const viewport={width:Math.round(width/zoom),height:Math.round(900/zoom)};await page.setViewportSize(viewport);await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});
+    const boxes=await Promise.all([page.locator('[data-inbox-pane]'),destinations,activitySidebar].map(node=>node.boundingBox()));
+    for(const bounds of boxes)assert.ok(bounds&&bounds.width>0&&bounds.height>0&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Source, choices and activity fit the routing viewport');
+    for(let i=0;i<boxes.length;i++)for(let j=i+1;j<boxes.length;j++){const a=boxes[i],b=boxes[j];assert.ok(a.x+a.width<=b.x+1||b.x+b.width<=a.x+1||a.y+a.height<=b.y+1||b.y+b.height<=a.y+1,'Routing regions do not cover one another');}
+    for(const control of await destinations.locator('button,select').all()){await control.scrollIntoViewIfNeeded();const bounds=await control.boundingBox();assert.ok(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Maximum routing controls remain reachable');}
+    for(const control of await activitySidebar.getByRole('button').all()){
+      await control.scrollIntoViewIfNeeded();await page.evaluate(()=>new Promise(requestAnimationFrame));const bounds=await control.boundingBox();
+      assert.ok(bounds&&bounds.x>=0&&bounds.y>=0&&bounds.x+bounds.width<=viewport.width+1&&bounds.y+bounds.height<=viewport.height+1,'Every working conversation remains reachable');
+    }
+    assert.ok(await activitySidebar.evaluate(node=>node.scrollWidth<=node.clientWidth+1),'Current activity wraps within its section');
+    if(process.env.INBOX_SCREENSHOTS)await page.screenshot({path:join(process.env.INBOX_SCREENSHOTS,'routing-active-'+width+'-'+zoom+'.png'),clip:{x:0,y:0,...viewport},captureBeyondViewport:false});
+  }
+  await page.setViewportSize({width:1280,height:400});await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await activitySidebar.getByRole('button',{name:'Open '+currentOwner.agent.name,exact:true}).click();await destinations.waitFor({state:'hidden'});
+  assert.equal(await retainedComposer.inputValue(),'Retained routing draft');assert.deepEqual(await read('/api/settings'),maximumSettings,'Routing retains the chosen detail profile');
+  await post('/api/settings',{action:'set',values:savedPreferences.state.values});
   holdOwner=false;for(const [id,session] of sessions)if(session.turn.status==='inProgress')finish(id);
   await until(async()=>(await read('/api/agents/'+focus.id)).agent.status!=='working','Fixture destination must settle before asserting model delivery');
   let heldRoute,releaseRoute;const routeGate=new Promise(done=>releaseRoute=done);

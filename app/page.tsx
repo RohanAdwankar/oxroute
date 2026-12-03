@@ -1807,7 +1807,7 @@ export default function Home() {
         )}
         </div>
 
-        {detail.values.activeAgents&&<div className="contents" style={selected?{display:"none"}:undefined}><WorkingAgents agents={snapshot.agents} onOpen={openConversation}/></div>}
+        {detail.values.activeAgents&&<WorkingAgents agents={snapshot.agents} onOpen={openConversation}/>}
         {tasksOpen && detail.values.navigation==="all" && (
           <>
             <div
