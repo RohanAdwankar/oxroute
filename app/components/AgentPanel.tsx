@@ -1344,13 +1344,13 @@ function ToolCall({ entry, output, previousAt }: { entry: Entry; output?: string
     <div data-entry={entry.id} className="flex gap-3 border-t border-hair py-[7px] text-[11.5px] leading-[1.45] text-mid">
       <TimelineTime at={entry.at} previousAt={previousAt} />
       <div className="min-w-0 flex-1">
-        {entry.text !== "Command" && <span className="mr-2 text-faint">{entry.text}</span>}
+        {(entry.text !== "Command" || !entry.detail) && <span className="mr-2 text-faint">{entry.text}</span>}
         {(["List conversations", "Read conversation", "Send agent message"].includes(entry.text)) ? <details>
           <summary className="cursor-pointer text-faint">Details</summary>
           <pre className="quiet-scroll max-h-64 overflow-auto whitespace-pre-wrap">{entry.detail}{printed ? `\n${printed}` : ""}</pre>
-        </details> : <><div className="break-words whitespace-pre-wrap">
-          <Code text={entry.detail || entry.text} />
-        </div>
+        </details> : <>{entry.detail&&<div className="break-words whitespace-pre-wrap">
+          <Code text={entry.detail} />
+        </div>}
         {entry.outputDeferred && printed === undefined && <p className="mt-2 text-faint">Loading output…</p>}
         {printed && (
           <Copyable>

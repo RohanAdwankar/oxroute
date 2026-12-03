@@ -141,6 +141,20 @@ try{
  await audit.getByRole('button',{name:'Open Source context',exact:true}).click();
  await page.locator(`[data-agent-pane="${source.id}"]`).waitFor();await page.goBack();await composer.waitFor();
  assert.equal(await composer.inputValue(),'Retained local draft.');
+ for(const [id,label,output]of [[190,'Runtime state',''],[200,'Background event','Retained activity error.'],[210,'Command','Retained command output.']])await append({...entry(id,'worked',86800+id,label),output});
+ await append(entry(220,'said',87100,'Response after runtime activity.'));
+ await page.getByText('3 tool calls',{exact:true}).last().click();
+ for(const [id,label,output]of [[190,'Runtime state',''],[200,'Background event','Retained activity error.'],[210,'Command','Retained command output.']]){
+  const activityRow=page.locator(`[data-entry="${id}"]`);await activityRow.waitFor();
+  assert.equal(await activityRow.getByText(label,{exact:true}).count(),1,'An activity without details displays its label once');
+  if(output)assert.ok((await activityRow.innerText()).includes(output),'Activity output and errors remain available');
+ }
+ if(process.env.DISPLAY_SCREENSHOTS)for(const width of [1280,390])for(const zoom of [.8,1,1.25]){
+  await page.setViewportSize({width,height:850});await page.evaluate(value=>document.documentElement.style.zoom=String(value),zoom);
+  await page.locator('[data-entry="190"]').scrollIntoViewIfNeeded();
+  assert.ok(await page.getByText('3 tool calls',{exact:true}).last().isVisible(),'The existing tool group remains reachable');
+  await page.screenshot({path:`${process.env.DISPLAY_SCREENSHOTS}/activity-${width}-${zoom}.png`});
+ }
  if(process.env.DISPLAY_SCREENSHOTS)await writeFile(`${process.env.DISPLAY_SCREENSHOTS}/metrics.json`,JSON.stringify(metrics,null,2));
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
  console.log(JSON.stringify({browser:process.env.TEST_BROWSER??'chromium',version:browser.version(),checks:metrics.length,titleToStatus:metrics[0].title/metrics[0].status,timestampTransitions:true,draftsRetained:true,mutations:writes.length}));
