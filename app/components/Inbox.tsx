@@ -1,14 +1,24 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
-import { clip, clock } from "../lib/format";
+import { clip, clock, flatten } from "../lib/format";
 import {attention, type InboxRow} from "../lib/inbox";
 import type { Agent, InboxItem } from "../lib/types";
 import { Icon } from "./Icon";
 import {api} from "../lib/api";
 import {startInboxDrag} from "../lib/inbox-context";
 import {ConversationLink} from "./ConversationLink";
+import {sourcePreview,sourceSegments,sourceText} from "../lib/inbox-text";
+
+function SourceText({source,text}: {source:string;text:string}) {
+  const parts=useMemo(()=>sourceSegments(source,text),[source,text]);
+  return <>{parts.map((part,index)=>part.code?<pre key={index} tabIndex={0} aria-label="Source code"
+    onKeyDown={event=>{if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(event.key))event.stopPropagation();}}
+    className="quiet-scroll my-2 max-w-full overflow-auto whitespace-pre-wrap break-words tnum text-[.95em]">
+    <code>{sourceText(source,part.text)}</code>
+  </pre>:<span key={index}>{sourceText(source,part.text)}</span>)}</>;
+}
 
 /**
  * The sidebar, and the whole point of the interface.
@@ -162,6 +172,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
   name:(id:string)=>string;
 }) {
   const waiting=item.state==="waiting",status=attention(item),{signal}=item;
+  const preview=useMemo(()=>clip(flatten(sourcePreview(signal.source,item.display?.preview??signal.text)),130),[signal.source,signal.text,item.display?.preview]);
   const storageId=item.group?.key??signal.id,storedDraft=item.group?.draft??item.review?.draft;
   const draftContextRevision=item.group?item.group.draftContextRevision:item.review?.draftContextRevision;
   const [historyOpen,setHistoryOpen]=useState(false),[history,setHistory]=useState<Awaited<ReturnType<typeof api.inboxHistory>>["messages"]>([]),[hasEarlier,setHasEarlier]=useState(false),[historyBusy,setHistoryBusy]=useState(false);
@@ -209,9 +220,9 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
         <span className="max-w-full shrink-0 tnum border border-rule px-[5px] text-[9.5px] text-mid [overflow-wrap:anywhere]">{signal.source==="outlook-inbox"?"Outlook":signal.source==="slack-inbox"?"Slack":signal.source}</span>
         {(item.display?.label??signal.label)&&<span title={item.display?.label??signal.label} className="min-w-0 max-w-full truncate tnum text-[9.5px] text-faint">{item.display?.label??signal.label}</span>}
       </span>
-      {!selected&&<span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?clip(item.display?.preview??signal.text,130):`${signal.attachments.length} attachment(s)`}</span>}
+      {!selected&&<span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?preview:`${signal.attachments.length} attachment(s)`}</span>}
     </button>
-    {selected&&<div tabIndex={0} aria-label="Selected source message" onKeyDown={event=>{if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(event.key))event.stopPropagation();}} className="my-3 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">{item.display?.preview??signal.text}{!signal.text&&`${signal.attachments.length} attachment(s)`}</div>}
+    {selected&&<div tabIndex={0} aria-label="Selected source message" onKeyDown={event=>{if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(event.key))event.stopPropagation();}} className="my-3 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]"><SourceText source={signal.source} text={item.display?.preview??signal.text}/>{!signal.text&&`${signal.attachments.length} attachment(s)`}</div>}
     <div aria-live="polite" className="mt-1 flex min-w-0 items-center gap-1">
       {Boolean(item.group&&item.group.historyCount>1)&&<button type="button" aria-label="Show thread history" aria-expanded={historyOpen} title="Thread history" onClick={()=>setHistoryOpen(open=>!open)} className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-faint"><Icon name="thread" size={12}/>{item.group!.historyCount}</button>}
       {submitted?<ConversationLink id={submitted.agentId} entry={submitted.entryId} title={`Context in ${name(submitted.agentId)}`} aria-label={`Context in ${name(submitted.agentId)}${submissionStatus}`} className="min-w-0 flex-1 truncate text-left tnum text-[10px] text-faint">Context sent{submissionStatus}</ConversationLink>:<button type="button" onClick={()=>onSelect(item)} title={item.suggested?`${item.destination?"Confirmed":"Suggested"} destination: ${name(item.suggested)}. Open routing options.`:item.review?.reason||item.recommendation?.reason||"Open routing options"} className={`min-w-0 flex-1 cursor-pointer truncate text-left tnum text-[10px] ${waiting&&!item.destination&&["response_needed","unreviewed"].includes(status)?"text-hold":"text-faint"}`}>{footer}</button>}
@@ -225,7 +236,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
       {hasEarlier&&<button type="button" aria-label="Earlier messages" title="Earlier messages" disabled={historyBusy} onClick={()=>void loadHistory(true)} className={actionClass}><Icon name="arrowUp" size={13}/></button>}
       {history.map(message=><div key={message.id} className="mb-2 min-w-0 text-[11px] leading-relaxed [overflow-wrap:anywhere]">
         <div className="flex items-center gap-2 text-[9px] text-faint"><time dateTime={new Date(message.at*1000).toISOString()}>{new Date(message.at*1000).toLocaleString()}</time><span className="min-w-0 flex-1 truncate">{message.author}</span>{message.sourceUrl&&<a href={message.sourceUrl} target="_blank" rel="noreferrer" aria-label="Open thread source" title="Open source"><Icon name="external" size={11}/></a>}</div>
-        <p className="whitespace-pre-wrap">{message.text}</p>
+        <div className="whitespace-pre-wrap"><SourceText source={signal.source} text={message.text}/></div>
       </div>)}
       {historyBusy&&<span className="text-[10px] text-faint">Loading history…</span>}
     </div>}
