@@ -6,6 +6,10 @@ import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 
+const program=['project-diagnostic','compare-diagnostic','build-inputs'].map(name=>`await import(${JSON.stringify(new URL('../scripts/'+name+'.mjs',import.meta.url).href)});`).join('\n');
+const syntax=spawnSync(process.execPath,['--check','--input-type=module','-'],{input:program,encoding:'utf8'});assert.equal(syntax.status,0,syntax.stderr);
+const imported=spawnSync(process.execPath,['--input-type=module','-'],{input:program,encoding:'utf8'});assert.equal(imported.status,0,imported.stderr);assert.equal(imported.stdout,'','Imports from a non-file entry never run script commands');
+
 // Exercise the same function in Node and a restricted caller without encoding globals.
 for(const project of [projectDiagnostic,runInNewContext(`(${projectDiagnostic.toString()})`)]){
  const raw={content:[{text:'ok'}],structuredContent:{rows:Array.from({length:40},(_,id)=>({id,detail:'private-value'.repeat(200)}))}};

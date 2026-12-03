@@ -29,8 +29,5 @@ try{
   await assert.rejects(verifyBuildInputs(missing,['component']),{code:'MODULE_NOT_FOUND'});
   await assert.rejects(verifyBuildInputs(root,['absent']),{code:'ENOENT'});
  }
- const program=['project-diagnostic','compare-diagnostic','build-inputs'].map(name=>`await import(${JSON.stringify(new URL('../scripts/'+name+'.mjs',import.meta.url).href)});`).join('\n');
- const syntax=spawnSync(process.execPath,['--check','--input-type=module','-'],{input:program,encoding:'utf8'});assert.equal(syntax.status,0,syntax.stderr);
- const imported=spawnSync(process.execPath,['--input-type=module','-'],{input:program,encoding:'utf8'});assert.equal(imported.status,0,imported.stderr);assert.equal(imported.stdout,'','Imports from a non-file entry never run script commands');
  console.log('Artifact dependency closure accepts ancestor packages and detects escaped or missing preparation inputs.');
 }finally{await rm(temporary,{recursive:true,force:true});}
