@@ -77,8 +77,8 @@ export function Inbox({
         <button
           type="button"
           onClick={onCollapse}
-          aria-label="collapse inbox"
-          title="collapse inbox"
+          aria-label={selected ? "Exit routing" : "collapse inbox"}
+          title={selected ? "Exit routing (Escape)" : "collapse inbox"}
           className="ml-3 cursor-pointer text-[18px] leading-none text-faint hover:text-ink"
         >
           <Icon name="collapse" size={18} />
