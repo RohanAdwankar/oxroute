@@ -186,5 +186,13 @@ limits, search context windows and transport token caps do not bound serialized
 output, since a single line or paragraph can exceed the whole-call budget.
 
 This is a reusable caller preflight, not a global tool-transport interceptor.
-Callers must route their complete intended text emission through it. Provider
-access, source exclusions and ordinary artifact delivery remain unchanged.
+Callers must route their complete intended text emission through it.
+
+Before choosing an alternate retrieval path, classify the response by its stated
+reason. Explicit policy or source exclusions prohibit alternate retrieval and
+use of the excluded material, including previously obtained copies; withdraw
+reliance on that evidence without deleting historical records. Transport,
+connection or missing-scope failures permit existing authorized fallback only
+when the source is not excluded, and grant no new permissions. Respect the
+stated exclusion scope and continue independently permitted sources and work.
+Ordinary source access and separately requested artifact delivery remain unchanged.
