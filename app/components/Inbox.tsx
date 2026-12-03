@@ -163,6 +163,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
 }) {
   const waiting=item.state==="waiting",status=attention(item),{signal}=item;
   const storageId=item.group?.key??signal.id,storedDraft=item.group?.draft??item.review?.draft;
+  const draftContextRevision=item.group?item.group.draftContextRevision:item.review?.draftContextRevision;
   const [historyOpen,setHistoryOpen]=useState(false),[history,setHistory]=useState<Awaited<ReturnType<typeof api.inboxHistory>>["messages"]>([]),[hasEarlier,setHasEarlier]=useState(false),[historyBusy,setHistoryBusy]=useState(false);
   const row=useRef<HTMLDivElement>(null),dirty=useRef(false),acting=useRef(false);
   const [pendingAction,setPendingAction]=useState(""),[error,setError]=useState("");
@@ -228,7 +229,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
       </div>)}
       {historyBusy&&<span className="text-[10px] text-faint">Loading history…</span>}
     </div>}
-    {draftOpen&&item.review?.draftContextRevision!=null&&item.review.draftContextRevision!==item.contextRevision&&<p className="mt-1 text-[10px] text-faint">Draft from earlier context</p>}
+    {draftOpen&&draftContextRevision!=null&&draftContextRevision!==item.contextRevision&&<p className="mt-1 text-[10px] text-faint">Draft from earlier context</p>}
     {draftOpen&&<textarea readOnly={pending} aria-label="Local Inbox response" placeholder={pending?"Generating response…":"Local draft"} value={draft} onChange={event=>{dirty.current=true;setDraft(event.target.value);localStorage.setItem(`oxroute.inboxDraft:${storageId}`,event.target.value);}} onBlur={()=>{if(dirty.current&&!pending)void act("save_draft",draft);}} className="mt-2 block min-h-20 max-h-48 w-full min-w-0 resize-y bg-transparent text-[12px] leading-relaxed outline-none [overflow-wrap:anywhere]"/>}
     {error&&<p role="alert" className="mt-1 break-words text-[11px] text-mid">{error}</p>}
   </div>;

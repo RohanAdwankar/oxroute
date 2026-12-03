@@ -11,7 +11,7 @@ pub struct InboxMember {
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct InboxGroup {pub key:String,pub history_count:usize,pub latest_at:f64,pub members:Vec<InboxMember>,pub draft:Option<String>}
+pub struct InboxGroup {pub key:String,pub history_count:usize,pub latest_at:f64,pub members:Vec<InboxMember>,pub draft:Option<String>,pub draft_context_revision:Option<i64>}
 
 impl Store {
     pub(super) fn inbox_destination_from(c:&Connection,signal:&Signal)->Result<Option<InboxDestination>> {
@@ -38,9 +38,9 @@ impl Store {
         self.read(|c|{
             for item in items.iter_mut().filter(|item|crate::inbox::imported(&item.signal.source)) {
                 let mut query=c.prepare("SELECT s.*,v.state AS attention,u.value AS source_url,r.value AS review_json FROM signals s JOIN inbox_arrivals a ON a.signal_id=s.id JOIN inbox_attention v ON v.id=s.id LEFT JOIN kv u ON u.key='inbox-url:'||s.id LEFT JOIN kv r ON r.key='inbox-review:'||s.id WHERE s.source=?1 AND s.conversation=?2 AND s.thread_key=?3 AND a.sequence<=?4 ORDER BY s.at,s.external_id")?;
-                let mut rows=query.query(params![item.signal.source,item.signal.conversation,item.signal.thread_key,through])?;let mut members=vec![];let mut draft=None;let mut all_submitted=true;let mut submission:Option<InboxContextSubmission>=None;
+                let mut rows=query.query(params![item.signal.source,item.signal.conversation,item.signal.thread_key,through])?;let mut members=vec![];let mut draft=None;let mut draft_context_revision=None;let mut all_submitted=true;let mut submission:Option<InboxContextSubmission>=None;
                 while let Some(row)=rows.next()? {
-                    if let Some(raw)=row.get::<_,Option<String>>("review_json")? {if let Some(text)=serde_json::from_str::<super::InboxReview>(&raw)?.draft {draft=Some(text);}}
+                    if let Some(raw)=row.get::<_,Option<String>>("review_json")? {let review=serde_json::from_str::<super::InboxReview>(&raw)?;if let Some(text)=review.draft {draft=Some(text);draft_context_revision=review.draft_context_revision;}}
                     members.push(InboxMember{id:row.get("id")?,revision:row.get("revision")?,at:row.get("at")?,preview:row.get::<_,String>("text")?.chars().take(200).collect(),state:row.get("state")?,attention:row.get("attention")?,source_url:row.get::<_,Option<String>>("source_url")?.filter(|url|reqwest::Url::parse(url).is_ok_and(|u|matches!(u.scheme(),"http"|"https")))});
                 }
                 for member in &members {
@@ -53,7 +53,7 @@ impl Store {
                 if state!="routed" {if let Some(review)=&mut item.review {review.state=state.into();}}
                 let latest_at=members.last().map(|m|m.at).unwrap_or(item.signal.at);
                 let history_count=c.query_row("SELECT count(*) FROM inbox_messages WHERE source=?1 AND conversation=?2 AND thread_key=?3",params![item.signal.source,item.signal.conversation,item.signal.thread_key],|r|r.get(0))?;
-                item.group=Some(InboxGroup{history_count,key:serde_json::to_string(&(&item.signal.source,&item.signal.conversation,&item.signal.thread_key))?,latest_at,members,draft});
+                item.group=Some(InboxGroup{history_count,key:serde_json::to_string(&(&item.signal.source,&item.signal.conversation,&item.signal.thread_key))?,latest_at,members,draft,draft_context_revision});
             }Ok(())
         })
     }
