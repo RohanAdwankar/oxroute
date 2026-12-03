@@ -92,6 +92,13 @@ pub fn summarize(item: &Value) -> Option<Summary> {
             .or_else(|| item.pointer("/arguments/description").and_then(Value::as_str))
             .unwrap_or_default()
             .to_string(),
+        "subAgentActivity" => match item.get("kind").and_then(Value::as_str) {
+            Some("started") => "Started a sub-agent",
+            Some("interacted") => "Sent input to a sub-agent",
+            Some("interrupted") => "Interrupted a sub-agent",
+            Some("completed") => "Sub-agent finished",
+            _ => "",
+        }.to_string(),
         _ => item
             .get("query")
             .or_else(|| item.get("path"))
