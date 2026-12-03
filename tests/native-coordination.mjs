@@ -27,6 +27,7 @@ rpc.on('connection',socket=>socket.on('message',raw=>{
  if(method==='thread/start'){result={thread:{id:`session-${++serial}`}};opened.push({thread:result.thread.id,...params});}
  if(method==='thread/resume'){
   resumes++;
+  assert.equal(params.config?.['features.async_compaction'],true,'Recovered conversations retain speculative compaction');
   const saved=sessions.get(params.threadId);if(saved)saved.socket=socket;
   result={thread:{id:params.threadId,turns:saved?[saved.turn]:[]}};
  }
@@ -58,7 +59,9 @@ const worker=async()=>{
 try {
  await healthy();for(const name of ['automatic-titles','automatic-tags','recommendation-learning','next-action-suggestions'])await api(`/api/${name}`,{enabled:false});
  const current=await worker(),focus=await api('/api/focus/agent',{});await until(()=>turns.length===2,'Focus did not open');focusThread=turns.at(-1).threadId;
- const connection=opened.find(value=>value.thread===current.thread).config['mcp_servers.oxroute_internal'];
+ const runtimeConfig=opened.find(value=>value.thread===current.thread).config;
+ assert.equal(runtimeConfig['features.async_compaction'],true,'New conversations enable speculative compaction');
+ const connection=runtimeConfig['mcp_servers.oxroute_internal'];
  assert.ok(connection.url.endsWith(current.agent.id));
  const mcp=async(method,params={},credential=connection.http_headers.Authorization)=>{
   const response=await fetch(connection.url,{method:'POST',headers:{'content-type':'application/json','accept':'application/json, text/event-stream','authorization':credential},body:JSON.stringify({jsonrpc:'2.0',id:++serial,method,params})});
