@@ -130,6 +130,17 @@ try{
  await page.locator('[data-entry="5"]').waitFor();
  assert.equal(await page.locator('[data-entry="5"] time').getAttribute('data-time-visible'),'true');
  assert.equal(await page.locator('[data-entry="10"] time').getAttribute('data-time-visible'),'false','Prepending a page recomputes the first minute boundary');
+ const protocol=JSON.stringify({signal:'source-record',action:{action:'route_manual',target:source.id,targets:[]}});
+ await append({...entry(170,'audit',86760,'Route Inbox item internally'),detail:protocol});
+ await append(entry(180,'you',86765,protocol));
+ const audit=page.locator('[data-entry="170"]');
+ await audit.getByText('Context queued for',{exact:true}).waitFor();
+ assert.ok(!(await audit.innerText()).includes('source-record'),'Audit protocol is outside the ordinary conversation presentation');
+ assert.ok((await page.locator('[data-entry="180"]').innerText()).includes(protocol),'The same structured text remains intact when a human says it');
+ await audit.locator('summary').click();assert.ok((await audit.innerText()).includes(protocol));
+ await audit.getByRole('button',{name:'Open Source context',exact:true}).click();
+ await page.locator(`[data-agent-pane="${source.id}"]`).waitFor();await page.goBack();await composer.waitFor();
+ assert.equal(await composer.inputValue(),'Retained local draft.');
  if(process.env.DISPLAY_SCREENSHOTS)await writeFile(`${process.env.DISPLAY_SCREENSHOTS}/metrics.json`,JSON.stringify(metrics,null,2));
  assert.deepEqual(errors,[]);assert.deepEqual(writes,[]);
  console.log(JSON.stringify({browser:process.env.TEST_BROWSER??'chromium',version:browser.version(),checks:metrics.length,titleToStatus:metrics[0].title/metrics[0].status,timestampTransitions:true,draftsRetained:true,mutations:writes.length}));
