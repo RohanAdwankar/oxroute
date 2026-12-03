@@ -1385,11 +1385,33 @@ function Said({ text, detail, owner }: { text: string; detail: string; owner:{ag
   );
 }
 
-function CoordinationSource({origin, onOpen}: {origin: string; onOpen: (id: string) => void}) {
-  const label = useContext(CoordinationTitles).get(origin) ?? "Source agent";
+function CoordinationSource({origin, onOpen, fallback="Source agent"}: {origin: string; onOpen: (id: string) => void; fallback?:string}) {
+  const label = useContext(CoordinationTitles).get(origin) ?? fallback;
   return <button type="button" data-coordination-source={origin} title={`Open ${label}`} aria-label={`Open ${label}`}
     onClick={event => {event.stopPropagation(); onOpen(origin);}}
     className="max-w-[min(100%,40vw)] cursor-pointer truncate text-mid hover:text-ink sm:max-w-[min(100%,16rem)]">{label}</button>;
+}
+
+// Audit details are protocol metadata. Human and agent messages retain their original content.
+function InterfaceAction({entry,previousAt,focused,onOpen}: {entry:Entry;previousAt?:number;focused:boolean;onOpen:(id:string)=>void}) {
+  let label=entry.text,targets:string[]=[];
+  try{
+    const payload=JSON.parse(entry.detail),action=payload?.action;
+    if(action&&typeof action==="object"&&["route","route_manual"].includes(action.action)){
+      targets=Array.isArray(action.targets)&&action.targets.length>0&&action.targets.every((id:unknown)=>typeof id==="string")?action.targets:typeof action.target==="string"?[action.target]:[];
+      label=targets.length?"Context queued for":"Context queued";
+    }
+  }catch{}
+  return <div data-entry={entry.id} data-interface-action className={`border-b border-hair py-[var(--row-y)] text-[10.5px] text-faint ${focused?"bg-band":""}`}>
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      <TimelineTime at={entry.at} previousAt={previousAt}/><span>{label}</span>
+      {[...new Set(targets)].map(id=><CoordinationSource key={id} origin={id} onOpen={onOpen} fallback="Conversation"/>)}
+      {entry.detail&&<details className="group contents">
+        <summary aria-label="Technical details" title="Technical details" className="cursor-pointer list-none marker:content-none"><span aria-hidden="true" className="inline-block group-open:rotate-90">›</span></summary>
+        <pre className="quiet-scroll max-h-64 min-w-0 basis-full overflow-auto whitespace-pre-wrap break-words pl-[46px]"><Code text={entry.detail} language="json"/></pre>
+      </details>}
+    </div>
+  </div>;
 }
 
 /// One message, drawn once.
@@ -1421,7 +1443,8 @@ const Message = memo(function Message({
   // Keep that ID for navigation instead of repeating it as visible text.
   const workerSuffix = ` to ${entry.detail}`;
   const delegated = isDelegation(entry);
-  const fold = entry.kind === "coordination" || entry.kind === "audit";
+  if(entry.kind==="audit")return <InterfaceAction entry={entry} previousAt={previousAt} focused={focused} onOpen={onOpenAgent}/>;
+  const fold = entry.kind === "coordination";
   const content = (
         <div
           key={entry.id}
@@ -1494,10 +1517,10 @@ const Message = memo(function Message({
           )}
         </div>
       );
-  return fold ? <details data-entry={entry.id} data-internal-update={entry.kind === "coordination" || undefined} data-interface-action={entry.kind === "audit" || undefined} className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
+  return fold ? <details data-entry={entry.id} data-internal-update className={`group border-b border-hair py-[var(--row-y)] ${focused ? "bg-band" : ""}`}>
     <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 text-[10.5px] text-faint marker:content-none hover:text-mid">
       <TimelineTime at={entry.at} previousAt={previousAt} className="mr-1" />
-      <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>{entry.kind === "audit" ? "Interface action" : "Internal update"}</span>
+      <span aria-hidden="true" className="w-2 text-center group-open:rotate-90">›</span><span>Internal update</span>
       {entry.origin && <CoordinationSource origin={entry.origin} onOpen={onOpenAgent} />}
     </summary>
     <div className="min-w-0 pl-[46px]">{content}</div>

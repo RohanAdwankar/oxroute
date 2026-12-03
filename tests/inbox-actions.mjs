@@ -264,9 +264,9 @@ try{
   const auditId=db.prepare('SELECT entry_id FROM inbox_dismissals ORDER BY entry_id DESC LIMIT 1').get().entry_id;
   const audit=(await read('/api/agents/'+focus.id)).timeline.find(entry=>entry.id===auditId);assert.equal(audit.kind,'audit');
   await page.goto(`${web}/?agent=${focus.id}`);const action=page.locator(`[data-entry="${audit.id}"]`);await action.waitFor();
-  assert.ok(await action.locator('summary').getByText('Interface action',{exact:true}).isVisible());
-  assert.ok(!await action.getByText(audit.text,{exact:true}).isVisible(),'Audit payload stays behind its disclosure');
-  await action.locator('summary').click();assert.ok(await action.getByText(audit.text,{exact:true}).isVisible(),'Source/audit history remains inspectable');
+  assert.ok(await action.getByText(audit.text,{exact:true}).isVisible(),'The interface outcome is readable without opening protocol metadata');
+  const technical=action.locator('details');assert.equal(await technical.getAttribute('open'),null);
+  await technical.locator('summary').click();assert.ok((await technical.innerText()).includes(audit.detail),'Source/audit metadata remains inspectable');
   // Temporary routing uses the original source pane and keeps background drafts mounted.
   const routingText=Array.from({length:48},(_,i)=>`Observation ${i+1}: retain the complete source and its chronology.`).join('\n');
   const routingSource=await post('/api/signal',{source:'outlook-inbox',conversation:'layout-account',threadKey:'layout-source',label:'Routing source',text:routingText});
