@@ -120,12 +120,14 @@ bounded source read. Rejected emissions produce no partial source output.
 
 Before scoped repository reads, verify the root from workspace metadata and
 nested paths from bounded directory/file listings. Derive paths from that
-inventory rather than conventional directory guesses. For long text, discover
-section headings privately and select the current authoritative section before
-selecting its content. Keep historical matches and
-raw search results private; project independent sections separately through the
-same whole-call byte and cardinality guard. Search context windows and terminal
-token caps and line counts do not bound aggregate output.
+inventory rather than conventional directory guesses. For every prose or
+source-file read, capture raw content privately. Discover
+section headings and select the current authoritative semantic section before
+selecting its content. Keep historical matches and raw search results private;
+project selected sections through the same aggregate serialized UTF-8 byte and
+collection-cardinality guard before any emission. Fixed line ranges, head/sed
+limits, search context windows and transport token caps do not bound serialized
+output, since a single line or paragraph can exceed the whole-call budget.
 
 This is a reusable caller preflight, not a global tool-transport interceptor.
 Callers must route their complete intended text emission through it. Provider
