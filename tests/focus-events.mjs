@@ -168,6 +168,13 @@ try{
  const terminalPolicy=JSON.parse(terminalLine.slice(terminalLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(turns.every(turn=>turn.input.some(input=>input.text?.includes(terminalPolicy))),'Focus and owner turns receive the same live terminal evidence requirement');
  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(terminalPolicy)),`${scope} turns retain canonical terminal state guidance`);
+ const sharedLine=hubSource.split('\n').find(line=>line.startsWith('const SHARED_TERMINAL_GUIDANCE:'));
+ const sharedPolicy=JSON.parse(sharedLine.slice(sharedLine.indexOf('=')+1).trim().slice(0,-1));
+ for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]]){
+  assert.ok(turn.input.some(input=>input.text?.includes(sharedPolicy)),`${scope} turns receive canonical assignment and change-driven refresh guidance`);
+  const assignment=turn.input.filter(input=>input.type==='text').map(input=>{try{return JSON.parse(input.text);}catch{return null;}}).find(value=>value?.sharedTerminalExecution);
+  assert.deepEqual(assignment?.sharedTerminalExecution,[],`${scope} explicitly identifies an unassigned shared shell`);
+ }
  const noteLine=hubSource.split('\n').find(line=>line.startsWith('const TASK_NOTE_GUIDANCE:'));
  const notePolicy=JSON.parse(noteLine.slice(noteLine.indexOf('=')+1).trim().slice(0,-1));
  assert.ok(turns.every(turn=>turn.input.some(input=>input.text?.includes(notePolicy))),'Focus and owner turns receive the same dedicated note write/readback contract');
