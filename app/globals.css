@@ -365,3 +365,17 @@ mjx-container svg { display: inline; max-width: none; }
   [data-routing-layout="active"] > [data-routing-choices] { grid-column: 1; grid-row: 2; }
   [data-routing-layout="active"] > [data-working-agents] { grid-column: 1; grid-row: 3; }
 }
+
+@media (max-width: 700px) {
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) { flex-direction: column; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-inbox-pane],
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-task-pane] { height: 25%; flex: 0 0 25%; max-width: 100%; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-inbox-pane] { width: min(var(--inbox-width),100%) !important; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-task-pane] { width: min(var(--task-width),100%) !important; align-self: flex-end; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-pane-open="false"] { height: 0; flex-basis: 0; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-inbox-pane] > div,
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-task-pane] > div { width: 100% !important; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [data-working-agents] { width: 100%; max-width: none; max-height: 20%; }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [aria-label="resize inbox"] { position: absolute; top: 0; bottom: 75%; left: min(var(--inbox-width),100%); }
+  [data-automatic-sidebars]:not([data-routing-layout="active"]) > [aria-label="resize tasks"] { position: absolute; top: 75%; bottom: 0; right: min(var(--task-width),100%); }
+}

@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { ArtifactRoot, TaskLinks } from "./components/Markdown";
 import { EmbeddedReviews, DecisionReferences, ConversationNavigation, ConversationCards, ConversationReferences, CoordinationTitles } from "./components/FocusContext";
 import { receiveDraft, type DiffQuote } from "./lib/drafts";
@@ -34,7 +34,8 @@ import { useAgentViews } from "./lib/agent-views";
 import {DetailContext,usePresentation} from "./lib/presentation";
 import {WorkingAgents} from "./components/WorkingAgents";
 import { preloadReview, reviewEndpoint } from "./lib/reviews";
-import { inboxRows } from "./lib/inbox";
+import { inboxRows, needsAttention } from "./lib/inbox";
+import {usePaneCollapse,useAutomaticPane} from "./lib/automatic-pane";
 import { useInboxActions } from "./lib/inbox-actions";
 import { taskSubtree, taskAncestors, taskRows, focusDecisions } from "./lib/tasks";
 import { acceptsFileDrop } from "./lib/uploads";
@@ -219,6 +220,9 @@ export default function Home() {
   const [homeRevision,setHomeRevision]=useState(0);
   const [ready, setReady] = useState(false);
   const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxCollapsed=usePaneCollapse("oxroute.inboxCollapsed");
+  const decisionsCollapsed=usePaneCollapse("oxroute.decisionsCollapsed","oxroute.tasks");
+  const [panePrefsReady,setPanePrefsReady]=useState(false);
   const [inboxWidth, setInboxWidth] = useState(340);
   const [tasksOpen, setTasksOpen] = useState(false);
   const [help, setHelp] = useState(false);
@@ -281,7 +285,6 @@ export default function Home() {
   const paneLinks = useRef<Record<string, string>>({});
   // A signal the inbox cursor should land on as soon as the daemon reports it.
   const landOn = useRef<string | null>(null);
-  const firstLoad = useRef(true);
   /// Digits typed before a motion, and a lone g waiting for its pair.
   const typed = useRef("");
   const pendingG = useRef(false);
@@ -289,25 +292,29 @@ export default function Home() {
 
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      const saved = Number(window.localStorage.getItem("oxroute.inboxWidth"));
-      if (saved >= 220 && saved <= 600) {
-        setInboxWidth(saved);
-        inboxWidthRef.current = saved;
-        lastInboxWidth.current = saved;
-      }
-      setTasksOpen(window.localStorage.getItem("oxroute.tasks") === "true");
-      const tasksAt = Number(window.localStorage.getItem("oxroute.taskWidth"));
-      if (tasksAt >= 34) setTaskWidth(tasksAt);
+      try {
+        const saved = Number(window.localStorage.getItem("oxroute.inboxWidth"));
+        if (saved >= 220 && saved <= 600) {
+          setInboxWidth(saved);
+          inboxWidthRef.current = saved;
+          lastInboxWidth.current = saved;
+        }
+        setTasksOpen(window.localStorage.getItem("oxroute.tasks") === "true");
+        const tasksAt = Number(window.localStorage.getItem("oxroute.taskWidth"));
+        if (tasksAt >= 34) setTaskWidth(tasksAt);
+      } catch {} finally {setPanePrefsReady(true);}
     });
     return () => window.cancelAnimationFrame(frame);
   }, []);
 
-  /// A column you left open is one you were using; it is still open when
-  /// you come back.
   const showTasks = useCallback((open: boolean) => {
+    decisionsCollapsed.current=!open;
     setTasksOpen(open);
-    window.localStorage.setItem("oxroute.tasks", String(open));
-  }, []);
+    try {
+      window.localStorage.setItem("oxroute.decisionsCollapsed",String(!open));
+      window.localStorage.setItem("oxroute.tasks", String(open));
+    } catch {}
+  }, [decisionsCollapsed]);
 
   const currentTasks = useRef(snapshot.tasks);
   currentTasks.current = snapshot.tasks;
@@ -329,16 +336,19 @@ export default function Home() {
   }, [taskFocusRequest]);
 
   const setInboxVisible = useCallback((open: boolean) => {
+    inboxCollapsed.current=!open;
     setInboxOpen(open);
+    try {window.localStorage.setItem("oxroute.inboxCollapsed",String(!open));} catch {}
     if (open) {
       setInboxWidth(lastInboxWidth.current);
       inboxWidthRef.current = lastInboxWidth.current;
     }
-  }, []);
+  }, [inboxCollapsed]);
 
   /// How wide the task column is, within what is readable and what fits.
   const resizeTasks = (width: number) => {
-    const next = Math.min(Math.max(width, 34), Math.max(window.innerWidth - 360, 34));
+    const available=window.innerWidth<=700?window.innerWidth:window.innerWidth-360;
+    const next = Math.min(Math.max(width, 34), Math.max(available, 34));
     setTaskWidth(next);
     return next;
   };
@@ -626,12 +636,6 @@ export default function Home() {
           const group = linkedPanes(selectedAgent, next.paneLinks ?? {});
           setPanes((current) => current.length === group.length && current.every((id, at) => id === group[at]) ? current : group);
         }
-        // Nothing to decide, nothing to read: the column earns its width by
-        // having something waiting in it.
-        if (firstLoad.current) {
-          firstLoad.current = false;
-          setInboxVisible(next.inbox.some((item) => item.state === "waiting"));
-        }
         setReady(true);
         // A routed decision hands keyboard focus to the next waiting item.
         const landed = inboxRows(next.inbox, false).findIndex(
@@ -654,7 +658,7 @@ export default function Home() {
       live = false;
       if (snapshotUpdates.current === updates) snapshotUpdates.current = null;
     };
-  }, [revision, complain, setInboxVisible, pendingSnapshot, reload]);
+  }, [revision, complain, pendingSnapshot, reload]);
 
   useEffect(() => {
     if (!tasksOpen || !snapshot.taskNotesDeferred) return;
@@ -1054,7 +1058,10 @@ export default function Home() {
     const matches = scoped.filter(task => task.status !== "complete" && (!taskSearch || `${task.text} ${taskNames.get(task.agentId) ?? ""}`.toLowerCase().includes(taskSearch)));
     return taskRows(taskAncestors(scoped, matches));
   }, [taskItems, taskScope, taskSearch, taskNames, decisionQueue, taskPriorities]);
-  const decisionItems=useMemo(()=>focusDecisions(taskItems,taskPriorities,reviewPriorities).filter(item=>(!taskScope||taskScope.includes(item.agentId))&&(!taskSearch||`${item.title} ${item.state.recommendation?.humanReason} ${item.state.recommendation?.unblocks} ${taskNames.get(item.agentId)??""}`.toLowerCase().includes(taskSearch))),[taskItems,taskPriorities,reviewPriorities,taskScope,taskSearch,taskNames]);
+  const relevantDecisions=useMemo(()=>focusDecisions(taskItems,taskPriorities,reviewPriorities).filter(item=>!taskScope||taskScope.includes(item.agentId)),[taskItems,taskPriorities,reviewPriorities,taskScope]);
+  const decisionItems=useMemo(()=>relevantDecisions.filter(item=>!taskSearch||`${item.title} ${item.state.recommendation?.humanReason} ${item.state.recommendation?.unblocks} ${taskNames.get(item.agentId)??""}`.toLowerCase().includes(taskSearch)),[relevantDecisions,taskSearch,taskNames]);
+  useAutomaticPane([...inboxActions.items.filter(needsAttention).map(item=>`${item.signal.id}:${item.revision??0}`),...(Math.max(0,(snapshot.inboxWaiting??0)-inboxActions.waitingDelta)>0?["pending"]:[])],ready&&panePrefsReady,inboxCollapsed,setInboxOpen);
+  useAutomaticPane(relevantDecisions.map(item=>`${item.id}:${item.state.decisionRevision??""}`),ready&&panePrefsReady,decisionsCollapsed,setTasksOpen,decisionQueue);
   const decisionReferences=useMemo(()=>new Map(focusDecisions(taskItems,taskPriorities,reviewPriorities).flatMap(item=>item.state.decisionRevision?[[item.id,{id:item.id,revision:item.state.decisionRevision}] as const]:[])),[taskItems,taskPriorities,reviewPriorities]);
   const reviewOwnerKey = JSON.stringify(Object.entries(snapshot.reviews ?? {}).flatMap(([id, reviews]) => reviews.map(review => [review, {id, name: taskNames.get(id) ?? "Conversation"}])));
   const embeddedReviews = useMemo(() => focusOpen && focusAgentId ? {
@@ -1567,10 +1574,11 @@ export default function Home() {
         }}
       />
 
-      <div data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden">
-        {selected || inboxOpen && detail.values.navigation==="all" ? (
+      <div data-automatic-sidebars data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden" style={{"--inbox-width":`${inboxWidth}px`,"--task-width":`${taskWidth}px`} as CSSProperties}>
+        {selected || detail.values.navigation==="all" ? (
           <>
-            <div data-inbox-pane className="min-w-0 shrink overflow-hidden" style={selected?undefined:{ width: `min(${inboxWidth}px, 100vw)` }}>
+            <div data-inbox-pane data-pane-open={Boolean(selected)||inboxOpen} inert={!selected&&!inboxOpen?true:undefined} aria-hidden={!selected&&!inboxOpen?true:undefined} className="min-w-0 shrink overflow-hidden motion-safe:transition-[width,height,flex-basis,transform]" style={selected?undefined:{width:inboxOpen?`min(${inboxWidth}px, 100vw)`:0,transform:inboxOpen?undefined:"translateX(-100%)"}}>
+              <div className="flex h-full min-h-0" style={{width:selected?"100%":`min(${inboxWidth}px, 100vw)`}}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
                 items={inboxActions.items}
@@ -1588,11 +1596,12 @@ export default function Home() {
                 onRefresh={async () => { try { await api.refreshInbox(); reload(); } catch (error) { complain(error); } }}
                 onCollapse={() => selected?clearRouting():setInboxVisible(false)}
               />
+              </div>
             </div>
             <div
               role="separator"
               aria-label="resize inbox"
-              hidden={Boolean(selected)}
+              hidden={Boolean(selected)||!inboxOpen}
               aria-orientation="vertical"
               tabIndex={0}
               onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
@@ -1808,12 +1817,12 @@ export default function Home() {
         </div>
 
         {detail.values.activeAgents&&<WorkingAgents agents={snapshot.agents} onOpen={openConversation}/>}
-        {tasksOpen && detail.values.navigation==="all" && (
+        {detail.values.navigation==="all" && (
           <>
             <div
               role="separator"
               aria-label="resize tasks"
-              hidden={Boolean(selected)}
+              hidden={Boolean(selected)||!tasksOpen}
               aria-orientation="vertical"
               tabIndex={0}
               onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
@@ -1836,7 +1845,8 @@ export default function Home() {
             >
               <span className="absolute inset-y-0 -left-[4px] w-[8px]" />
             </div>
-            <div data-task-pane inert={selected?true:undefined} aria-hidden={selected?true:undefined} className="flex min-h-0 min-w-0 shrink flex-col overflow-hidden motion-safe:transition-transform" style={{ width: taskWidth, maxWidth: "100vw",...(selected?{position:"absolute",right:0,top:0,bottom:0,transform:"translateX(100%)"}:{}) }}>
+            <div data-task-pane data-pane-open={tasksOpen&&!selected} inert={selected||!tasksOpen?true:undefined} aria-hidden={selected||!tasksOpen?true:undefined} className="flex min-h-0 min-w-0 shrink flex-col overflow-hidden motion-safe:transition-[width,height,flex-basis,transform]" style={{width:tasksOpen?taskWidth:0,maxWidth:"100vw",transform:tasksOpen?undefined:"translateX(100%)",...(selected?{position:"absolute",right:0,top:0,bottom:0,transform:"translateX(100%)"}:{})}}>
+          <div className="flex min-h-0 flex-1" style={{width:`min(${taskWidth}px,100vw)`}}>
           <TaskPanel
             tasks={taskItems}
             rows={tasks} priorities={taskPriorities}
@@ -1864,6 +1874,7 @@ export default function Home() {
             onHandOff={handOffTask}
             onDelete={deleteTask}
           />
+          </div>
             </div>
           </>
         )}
