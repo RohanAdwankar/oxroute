@@ -44,9 +44,10 @@ try{
  await page.locator('[data-pane-active="true"] [data-composer]').waitFor();
  await shown(inbox,false);await shown(tasks,false);
  const composer=page.locator('[data-pane-active="true"] [data-composer]');await composer.fill('Preserved unsent sidebar draft');
+ const observePending=async id=>{const item=await api('/api/intake/'+id);await inbox.getByText(item.signal.label,{exact:true}).waitFor();await tasks.locator(`[data-decision="${decisions.at(-1).task.id}"]`).waitFor();await page.evaluate(()=>new Promise(requestAnimationFrame));};
  const focused=()=>composer.evaluate(node=>document.activeElement===node);
  await composer.evaluate(node=>node.setSelectionRange(4,12));
- let source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);
+ let source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);await observePending(source);
  assert.ok(await focused(),'Automatic arrivals do not steal composer focus');assert.deepEqual(await composer.evaluate(node=>[node.selectionStart,node.selectionEnd]),[4,12],'Automatic arrivals retain the draft selection');
  const search=tasks.getByRole('searchbox',{name:'Search tasks',exact:true});await search.fill('No matching scope');await shown(tasks,true);await search.fill('');
  await resolveSource(source);await clearDecisions();await shown(inbox,false);await shown(tasks,false);
@@ -59,7 +60,7 @@ try{
  await page.evaluate(()=>{window.sidebarVisibilityChanges=0;window.sidebarVisibilityObserver=new MutationObserver(records=>window.sidebarVisibilityChanges+=records.length);for(const node of document.querySelectorAll('[data-inbox-pane],[data-task-pane]'))window.sidebarVisibilityObserver.observe(node,{attributes:true,attributeFilter:['aria-hidden']});});
  const refreshed=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/state'&&response.request().method()==='GET');await page.evaluate(()=>window.dispatchEvent(new Event('focus')));await refreshed;await page.evaluate(()=>new Promise(requestAnimationFrame));
  await shown(inbox,true);await shown(tasks,true);assert.equal(await page.evaluate(()=>{window.sidebarVisibilityObserver.disconnect();return window.sidebarVisibilityChanges;}),0,'A no-change refresh never flickers either sidebar');
- source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);
+ source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);await observePending(source);
  await resolveSource(source);await clearDecisions();await shown(inbox,false);await shown(tasks,false);
  await inboxToggle.click();await tasksToggle.click();await shown(inbox,true);await shown(tasks,true);
  assert.ok(await inboxScroll.evaluate(node=>node.scrollTop)>0,'Source arrivals and automatic closure do not reset history to the top');
@@ -82,7 +83,7 @@ try{
   const viewport=cdp?{width:Math.round(width/zoom),height:Math.round(900/zoom)}:{width,height:900};await page.setViewportSize(viewport);
   if(cdp)await cdp.send('Emulation.setDeviceMetricsOverride',{...viewport,deviceScaleFactor:zoom,mobile:false});else await page.evaluate(value=>document.documentElement.style.zoom=String(value),zoom);
   await shown(inbox,false);await shown(tasks,false);await capture('empty',width,zoom);
-  await composer.focus();await composer.evaluate(node=>node.setSelectionRange(3,9));source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);
+  await composer.focus();await composer.evaluate(node=>node.setSelectionRange(3,9));source=await incoming();await addDecision();await shown(inbox,true);await shown(tasks,true);await observePending(source);
   assert.ok(await focused(),'Visible sidebars preserve active editor focus');assert.deepEqual(await composer.evaluate(node=>[node.selectionStart,node.selectionEnd]),[3,9],'Responsive opening retains the caret selection');
   for(const pane of [inbox,tasks]){const box=await pane.boundingBox();assert.ok(box&&box.width>=200&&box.height>100&&box.x>=0&&box.x+box.width<=viewport.width+1,'Actionable pane remains readable within the viewport');}
   const editor=await composer.boundingBox();assert.ok(editor&&editor.width>=100&&editor.height>0,'The active composer remains reachable beside automatic sidebars');
@@ -90,7 +91,7 @@ try{
   await capture('populated',width,zoom);
   await inboxToggle.click();await tasksToggle.click();await shown(inbox,false);await shown(tasks,false);await capture('manual',width,zoom);
   await resolveSource(source);await clearDecisions();await shown(inbox,false);await shown(tasks,false);
-  await inboxToggle.click();await tasksToggle.click();source=await incoming();await addDecision();await resolveSource(source);await clearDecisions();await shown(inbox,false);await shown(tasks,false);
+  await inboxToggle.click();await tasksToggle.click();source=await incoming();await addDecision();await observePending(source);await resolveSource(source);await clearDecisions();await shown(inbox,false);await shown(tasks,false);
  }
  assert.equal(await composer.inputValue(),'Preserved unsent sidebar draft');assert.ok((await api('/api/tasks')).every(task=>task.status==='waiting_for_human'),'Visibility never closes a task');
  await page.evaluate(()=>Object.defineProperty(Storage.prototype,'setItem',{configurable:true,value(){throw new DOMException('Persistence unavailable','QuotaExceededError');}}));
