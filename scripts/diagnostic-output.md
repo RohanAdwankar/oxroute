@@ -187,8 +187,15 @@ bounded source read. Rejected emissions produce no partial source output.
 
 Before scoped repository reads, verify the root from workspace metadata and
 nested paths from bounded directory/file listings. Derive paths from that
-inventory rather than conventional directory guesses. For every prose or
-source-file read, capture raw content privately. Discover
+inventory rather than conventional directory guesses. Verify every selected
+search root against the actual source being searched: current working-tree
+inventory, including authorized uncommitted and untracked sources, or the
+specified revision tree for historical reads. Include every root combined in
+one invocation. Capture the search producer's exit status and error
+stream separately from downstream filters or pipeline success. Missing roots or
+producer failures mean incomplete coverage even when valid roots return matches;
+correct the root selection and rerun before assessing absence or completeness.
+For every prose or source-file read, capture raw content privately. Discover
 section headings and select the current authoritative semantic section before
 selecting its content. Keep historical matches and raw search results private;
 project selected sections through the same aggregate serialized UTF-8 byte and
