@@ -105,6 +105,17 @@ function checks nested array/map cardinality and the complete serialized UTF-8
 size before returning any output. Keep recursive tool content and binary payloads
 out of the selection. Preserve requested artifact delivery separately.
 
+For rendered multi-message results, parse the response privately into individual
+messages before selecting diagnostic content. Select only needed metadata,
+provenance and individually chosen non-secret semantics; never emit whole
+rendered history or preview fields, even when byte and cardinality checks pass.
+Access and login context requires the same semantic selection before transfer
+or emission. Field names, short prefixes and passing size limits do not establish
+safety. If message boundaries are unresolved, keep the raw field private and
+emit only bounded shape or count metadata until the structure is understood.
+Preserve authorized private credential use, source reads and original raw
+history. Do not add keyword classifiers or global source restrictions.
+
 For rich content, inspect the declared format before selecting text. A bounded
 prefix of a raw rich body can still contain embedded media bytes. Prefer
 source-native plain text or format-aware parsed text nodes; do not strip
