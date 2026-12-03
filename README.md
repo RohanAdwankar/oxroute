@@ -42,6 +42,10 @@ publication approvals are unchanged.
 
 Ordinary top-level messages in the configured owner's bot DM continue persistent Focus, with answers posted in the main chat. Start a top-level message with `- ` to create a separate conversation and thread; the routing prefix is removed from its prompt. Slack’s conversion to a leading rich-text bulleted list preserves that intent, with the full list text and links retained. Existing thread replies retain their owner. Inbox imports, other users and channels are unaffected; Focus activity initiated locally stays local.
 
+## Background compaction
+
+Codex conversations enable the runtime's speculative compaction on thread creation and resume. Compatible V2 providers start summarizing a stable history prefix at the runtime's default context threshold while foreground work continues; adoption retains later messages and tool results. Codex 0.172.0 supports this under-development feature. Context pressure can still require waiting for an unfinished summary or further compaction. Interrupted turns retain pending work; app-server shutdown cancels it, and recovery retains persisted history.
+
 ## Card automation
 
 Open the gear icon for two independent server-wide settings:

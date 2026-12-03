@@ -216,7 +216,7 @@ impl CodexHarness {
 
     /// The shared half of `thread/start` and `thread/resume`.
     fn thread_options(&self, spec: &SessionSpec) -> Value {
-        let mut config=json!({"model_reasoning_effort": self.reasoning_effort});
+        let mut config=json!({"model_reasoning_effort": self.reasoning_effort,"features.async_compaction":true});
         if let Some(tools)=&spec.native_tools {
             config["mcp_servers.oxroute_internal"]=json!({"url":tools.url,"http_headers":{"Authorization":format!("Bearer {}",tools.token)}});
         }
@@ -1038,6 +1038,7 @@ mod tests {
         assert_eq!(options["config"]["mcp_servers.oxroute_internal"]["http_headers"]["Authorization"],"Bearer fixture-token");
         assert_eq!(options["sandbox"],super::SANDBOX);
         assert!(options["config"]["model_reasoning_effort"].is_string());
+        assert_eq!(options["config"]["features.async_compaction"],true);
         assert!(!format!("{:?}",spec).contains("fixture-token"));
     }
 
