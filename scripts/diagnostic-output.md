@@ -105,6 +105,34 @@ function checks nested array/map cardinality and the complete serialized UTF-8
 size before returning any output. Keep recursive tool content and binary payloads
 out of the selection. Preserve requested artifact delivery separately.
 
+For rich content, inspect the declared format before selecting text. A bounded
+prefix of a raw rich body can still contain embedded media bytes. Prefer
+source-native plain text or format-aware parsed text nodes; do not strip
+angle-bracket patterns from ordinary prose or formatted values.
+
+For declared HTML, prepare a private JSON record with explicit format/content
+and optional source metadata, then reuse the structural projection:
+
+```json
+{"format":"html","content":"<p>Visible text</p>","source":{"id":"source-reference"}}
+```
+
+```sh
+uv run --no-project python -m ast scripts/project-rich-content.py > PRIVATE_SYNTAX_CHECK
+uv run --no-project python scripts/project-rich-content.py PRIVATE_INPUT_JSON NEW_PRIVATE_JSON
+node scripts/project-diagnostic.mjs NEW_PRIVATE_JSON '{text,source,links,media}' 4000 20
+```
+
+The helper parses HTML without rendering or fetching anything, keeps text and
+ordinary link references, and replaces data-URL media/link targets with embedded
+media metadata. It omits comments, script/style bodies and inline SVG content.
+Explicit format "text" preserves ordinary text verbatim, including literal
+angles and encoded-looking values; it must not be used to relabel a rich body.
+Other formats require their native structural representation. Source metadata
+must itself be a selected provenance record, never a copied raw provider body.
+The new output stays private until the existing whole-call projection guard
+passes; raw input and separately requested media delivery remain untouched.
+
 For semantic JSON readback, reuse the internal comparator instead of generating
 comparison expressions. Save expected data, actual data and a selection file
 privately. Each side declares JSON paths for its record collection, identity and
