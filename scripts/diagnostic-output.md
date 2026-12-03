@@ -105,6 +105,34 @@ function checks nested array/map cardinality and the complete serialized UTF-8
 size before returning any output. Keep recursive tool content and binary payloads
 out of the selection. Preserve requested artifact delivery separately.
 
+For semantic JSON readback, reuse the internal comparator instead of generating
+comparison expressions. Save expected data, actual data and a selection file
+privately. Each side declares JSON paths for its record collection, identity and
+complete comparison value. An empty path selects the root; path segments are
+literal object keys or array indexes.
+
+```json
+{
+  "expected": {"records": [], "identity": ["id"], "value": ["payload"]},
+  "actual": {"records": ["rows"], "identity": ["key"], "value": ["payload"]}
+}
+```
+
+Validate the checked-in program separately, then compare the files:
+
+```sh
+node --check scripts/compare-diagnostic.mjs
+node scripts/compare-diagnostic.mjs EXPECTED_JSON ACTUAL_JSON SELECTION_JSON 4000 20
+```
+
+The selected collection is joined by unique identity. All selected payload
+fields are compared, ignoring object-key insertion order while preserving every
+payload array's order. Missing paths, duplicate identities and invalid shapes
+withhold comparison. Output contains counts and bounded difference identities,
+never payload bodies; byte/cardinality preflight precedes emission. Exit status
+is 0 for equality, 1 for differences and 2 for invalid or withheld diagnostics.
+This file-based helper is outside the product CLI and performs no mutations.
+
 For shell searches, capture `rg --json` to a private file before printing anything.
 Convert its JSON lines privately to a JSON array, inspect bounded field metadata,
 then run the same file selector helper with explicit byte/cardinality budgets:
