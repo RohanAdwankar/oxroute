@@ -312,6 +312,13 @@ try{
   assert.equal(await retainedTranscript.evaluate(node=>node.scrollTop),savedTranscriptScroll,'Escape restores the conversation reading position');
   assert.deepEqual(await read('/api/settings'),savedPreferences,'Temporary routing leaves personal settings unchanged');
   assert.equal(db.prepare("SELECT count(*) n FROM entries WHERE kind='you'").get().n,humanBeforeRouting,'Opening and cancelling routing cannot submit a source');
+  await routingRow.getByRole('button',{name:'Open Inbox item',exact:true}).click();
+  const taskToggle=page.getByRole('button',{name:'Show or hide tasks',exact:true});
+  assert.equal(await taskToggle.getAttribute('aria-pressed'),'false','The task toggle reflects temporary routing visibility');
+  await taskToggle.click();await destinations.waitFor({state:'hidden'});
+  assert.notEqual(await page.locator('[data-task-pane]').getAttribute('aria-hidden'),'true','Task navigation leaves routing and restores an interactive pane');
+  assert.equal(await page.locator('[data-task-pane]').evaluate(node=>Boolean(node.inert)),false);
+  assert.equal(await retainedComposer.inputValue(),'Retained routing draft');
   holdOwner=false;for(const [id,session] of sessions)if(session.turn.status==='inProgress')finish(id);
   await until(async()=>(await read('/api/agents/'+focus.id)).agent.status!=='working','Fixture destination must settle before asserting model delivery');
   let heldRoute,releaseRoute;const routeGate=new Promise(done=>releaseRoute=done);

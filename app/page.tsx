@@ -1520,10 +1520,18 @@ export default function Home() {
         onMode={(mode: Mode) => {if (mode !== snapshot.mode) setting(() => api.setMode(mode));}}
         onNextActionMode={(mode: Mode) => setting(() => api.setNextActionMode(mode))}
         onNextActionSuggestions={(enabled: boolean) => setting(() => api.setNextActionSuggestions(enabled))}
-        inboxOpen={inboxOpen}
-        onInbox={() => setInboxVisible(!inboxOpen)}
-        tasksOpen={tasksOpen}
-        onTasks={() => showTasks(!tasksOpen)}
+        inboxOpen={Boolean(selected) || inboxOpen}
+        onInbox={() => {
+          if (selected) clearRouting();
+          setInboxVisible(selected ? false : !inboxOpen);
+        }}
+        tasksOpen={!selected && tasksOpen}
+        onTasks={() => {
+          if (selected) {
+            clearRouting();
+            showTasks(true);
+          } else showTasks(!tasksOpen);
+        }}
         onSettings={() => setSettings(true)}
         activeBoard={boardId}
         onBoard={showBoard}
