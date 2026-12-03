@@ -1587,7 +1587,11 @@ export default function Home() {
                 agents={snapshot.agents}
                 selected={routing}
                 onSelect={pick}
-                onAction={inboxActions.act}
+                onAction={async(item,action,draft)=>{
+                  const result=await inboxActions.act(item,action,draft);
+                  if("destinationId" in result&&result.destinationId)chooseAgent(result.destinationId);
+                  return result;
+                }}
                 busy={busy}
                 cursor={inboxAt}
                 active={focus === "inbox"}

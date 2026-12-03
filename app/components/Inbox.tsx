@@ -164,8 +164,9 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
   const waiting=item.state==="waiting",status=attention(item),{signal}=item;
   const storageId=item.group?.key??signal.id,storedDraft=item.group?.draft??item.review?.draft;
   const [historyOpen,setHistoryOpen]=useState(false),[history,setHistory]=useState<Awaited<ReturnType<typeof api.inboxHistory>>["messages"]>([]),[hasEarlier,setHasEarlier]=useState(false),[historyBusy,setHistoryBusy]=useState(false);
-  const row=useRef<HTMLDivElement>(null),dirty=useRef(false);
-  const [pending,setPending]=useState(false),[error,setError]=useState("");
+  const row=useRef<HTMLDivElement>(null),dirty=useRef(false),acting=useRef(false);
+  const [pendingAction,setPendingAction]=useState(""),[error,setError]=useState("");
+  const pending=Boolean(pendingAction);
   const [draft,setDraft]=useState(storedDraft??""),[draftOpen,setDraftOpen]=useState(Boolean(storedDraft));
   useEffect(()=>{if(selected)row.current?.scrollIntoView({block:"start"});else if(focused)row.current?.scrollIntoView({block:"nearest"});},[focused,selected]);
   useEffect(()=>{
@@ -184,15 +185,20 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
   };
   useEffect(()=>{if(!historyOpen)return;const controller=new AbortController();void loadHistory(false,controller.signal);return()=>controller.abort();},[historyOpen,item.contextRevision,storageId]);
   const act=async(action:string,text?:string)=>{
-    setPending(true);setError("");
+    const routingAction=action==="route"||action==="route_new";
+    if(routingAction&&acting.current)return;
+    if(routingAction)acting.current=true;
+    setPendingAction(action);setError("");
     try{const result=await onAction(item,action,text);if(action==="draft"||action==="save_draft"){dirty.current=false;if(result.draft!=null){setDraft(result.draft);localStorage.setItem(`oxroute.inboxDraft:${storageId}`,result.draft);}}}
     catch(error){setError(error instanceof Error?error.message:"Could not update Inbox item");}
-    finally{setPending(false);}
+    finally{if(routingAction)acting.current=false;setPendingAction("");}
   };
-  const footer=status==="context_submitted"?(item.pendingSubmission?"Sending context":"Context submitted"):status==="resolved"?"Resolved":status==="answered"?"Answered in source":status==="no_response_needed"?"No response needed":waiting?item.suggested?`${item.destination?.blocked?"Paused · ":item.destination?"↳ ":"→ "}${name(item.suggested)}`:item.recommendation?.action==="spawn"?"→ New agent":item.recommendation?.action==="discard"?"→ Dismiss":"not routed yet":item.outcome||"done";
+  const creating=waiting&&!item.destination&&item.recommendation?.action==="spawn";
+  const routing=pendingAction==="route"||pendingAction==="route_new";
+  const footer=routing?(creating?"Creating conversation…":"Routing context…"):status==="context_submitted"?(item.pendingSubmission?"Sending context":"Context submitted"):status==="resolved"?"Resolved":status==="answered"?"Answered in source":status==="no_response_needed"?"No response needed":waiting?item.suggested?`${item.destination?.blocked?"Paused · ":item.destination?"↳ ":"→ "}${name(item.suggested)}`:item.recommendation?.action==="spawn"?"→ New agent":item.recommendation?.action==="discard"?"→ Dismiss":"not routed yet":item.outcome||"done";
   const submitted=waiting&&item.contextSubmission;
   const submissionStatus=status==="context_submitted"?(item.review?.state==="response_needed"?" · Reply pending":""):` · ${footer}`;
-  const canRoute=waiting&&targetAvailable&&!item.destination?.blocked;
+  const canRoute=waiting&&(creating||targetAvailable)&&!item.destination?.blocked;
   const disabled=busy||pending;
   const actionClass="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-faint hover:text-ink disabled:cursor-default disabled:opacity-30";
   return <div ref={row} data-inbox-item data-inbox-attention={status} data-inbox-thread={item.group?.key} aria-current={selected||focused} className={["group min-w-0 w-full border-b border-hair border-l-[3px] py-[13px] pr-[18px] pl-[15px]",selected?"border-l-ink bg-wash":focused?"border-l-edge bg-wash/60":"border-l-transparent hover:bg-paper"].join(" ")}>
@@ -205,11 +211,11 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
       {!selected&&<span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?clip(item.display?.preview??signal.text,130):`${signal.attachments.length} attachment(s)`}</span>}
     </button>
     {selected&&<div tabIndex={0} aria-label="Selected source message" onKeyDown={event=>{if(["ArrowDown","ArrowUp","PageDown","PageUp","Home","End"," "].includes(event.key))event.stopPropagation();}} className="my-3 whitespace-pre-wrap text-[13px] leading-relaxed [overflow-wrap:anywhere]">{item.display?.preview??signal.text}{!signal.text&&`${signal.attachments.length} attachment(s)`}</div>}
-    <div className="mt-1 flex min-w-0 items-center gap-1">
+    <div aria-live="polite" className="mt-1 flex min-w-0 items-center gap-1">
       {Boolean(item.group&&item.group.historyCount>1)&&<button type="button" aria-label="Show thread history" aria-expanded={historyOpen} title="Thread history" onClick={()=>setHistoryOpen(open=>!open)} className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-faint"><Icon name="thread" size={12}/>{item.group!.historyCount}</button>}
       {submitted?<ConversationLink id={submitted.agentId} entry={submitted.entryId} title={`Context in ${name(submitted.agentId)}`} aria-label={`Context in ${name(submitted.agentId)}${submissionStatus}`} className="min-w-0 flex-1 truncate text-left tnum text-[10px] text-faint">Context sent{submissionStatus}</ConversationLink>:<button type="button" onClick={()=>onSelect(item)} title={item.suggested?`${item.destination?"Confirmed":"Suggested"} destination: ${name(item.suggested)}. Open routing options.`:item.review?.reason||item.recommendation?.reason||"Open routing options"} className={`min-w-0 flex-1 cursor-pointer truncate text-left tnum text-[10px] ${waiting&&!item.destination&&["response_needed","unreviewed"].includes(status)?"text-hold":"text-faint"}`}>{footer}</button>}
       <div className="flex shrink-0 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-        <button type="button" disabled={disabled||!canRoute} onClick={()=>void act("route")} aria-label={canRoute?`Route to ${name(item.suggested!)}`:"Route to suggested conversation"} title={canRoute?`Route to ${name(item.suggested!)}`:"Choose an existing conversation"} className={actionClass}><Icon name="send" size={13}/></button>
+        <button type="button" disabled={disabled||!canRoute} aria-busy={routing} onClick={()=>void act(creating?"route_new":"route")} aria-label={creating?"Create new agent":canRoute?`Route to ${name(item.suggested!)}`:"Route to suggested conversation"} title={routing?footer:creating?"Create and open conversation":canRoute?`Route to ${name(item.suggested!)}`:"Choose a conversation"} className={actionClass}><span className={routing?"animate-spin":""}><Icon name={routing?"refresh":"send"} size={13}/></span></button>
         <button type="button" disabled={disabled} onClick={()=>{setDraftOpen(true);void act("draft");}} aria-label={draft?"Regenerate inline response":"Generate inline response"} title="Draft a response here" className={actionClass}><Icon name="refresh" size={13}/></button>
         <button type="button" disabled={busy} onClick={()=>void act(status==="resolved"?"reopen":"resolve")} aria-label={status==="resolved"?"Review again":"Mark resolved"} title={status==="resolved"?"Review again":item.group?`Resolve ${item.group.members.length} messages`:"Mark resolved"} className={actionClass}><Icon name={status==="resolved"?"restore":"tick"} size={13}/></button>
       </div>

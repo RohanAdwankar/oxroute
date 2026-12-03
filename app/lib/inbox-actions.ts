@@ -5,7 +5,7 @@ import {api} from "./api";
 import {attention} from "./inbox";
 import type {InboxActionItem,InboxItem} from "./types";
 
-type Action={item:InboxActionItem;action:"resolve"|"reopen"|"submit";requestId:string;order:number;submissionId?:string;submissionKey?:string;ack?:boolean;error?:string};
+type Action={item:InboxActionItem;action:"resolve"|"reopen"|"submit";requestId:string;order:number;submissionId?:string;submissionKey?:string;retainUntilAccepted?:boolean;ack?:boolean;error?:string};
 const prefix="oxroute.inboxAction:";
 const scope=(item:InboxActionItem)=>item.group?.members.length?item.group.members:[{id:item.signal.id,revision:item.revision??0}];
 const signature=(item:InboxActionItem,action:string)=>JSON.stringify([action,scope(item).map(({id,revision})=>[id,revision]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])))]);
@@ -26,6 +26,7 @@ export function projectInboxActions(items:InboxItem[],actions:Action[]):InboxIte
   return items.map(original=>operations.reduce((item,{action,revisions})=>{
     const matches=(id:string,revision:number)=>revisions.get(id)===revision;
     if(!scope(item).some(member=>matches(member.id,member.revision)))return item;
+    if(action.retainUntilAccepted&&!action.ack)return {...item,pendingSubmission:true};
     if(action.action==="submit"&&!item.group&&!["response_needed","unreviewed"].includes(attention(item)))return item;
     const group=item.group?{...item.group,members:item.group.members.map(member=>member.state==="waiting"&&matches(member.id,member.revision)&&(action.action!=="submit"||["response_needed","unreviewed"].includes(member.attention))?{...member,attention:state(action)}:member)}:undefined;
     const pending=group?.members.find(member=>member.attention==="response_needed")??group?.members.find(member=>member.attention==="unreviewed");
@@ -72,20 +73,32 @@ export function useInboxActions(items:InboxItem[],reload:()=>void,complain:(erro
       if(scope(action.item).every(member=>{const observed=current.get(member.id);return (!observed&&action.action!=="submit")||Boolean(observed&&(observed.revision!==member.revision||observed.state!=="waiting"||observed.attention===state(action)))||(latest.get(JSON.stringify([member.id,member.revision]))??0)>action.order;}))change(action.requestId);
     }
   },[items,actions,change,ready]);
-  const submit=useCallback(<T,>(items:InboxActionItem[],submissionId:string,send:()=>Promise<T>,submissionKey?:string):Promise<T>=>{
+  const submit=useCallback(<T,>(items:InboxActionItem[],submissionId:string,send:()=>Promise<T>,submissionKey?:string,retainUntilAccepted=false):Promise<T>=>{
     if(!items.length)return send();const current=submissions.current.get(submissionId);if(current)return current as Promise<T>;
     for(const old of records.current.filter(action=>action.submissionId===submissionId))change(old.requestId);
-    const pending=items.map(item=>({item:capture(item),action:"submit" as const,submissionId,submissionKey,requestId:crypto.randomUUID(),order:Math.max(Date.now(),...records.current.map(action=>action.order+1))}));
+    const pending=items.map(item=>({item:capture(item),action:"submit" as const,submissionId,submissionKey,retainUntilAccepted,requestId:crypto.randomUUID(),order:Math.max(Date.now(),...records.current.map(action=>action.order+1))}));
     for(const action of pending)change(action.requestId,action);
     const operation=Promise.resolve().then(send).then(result=>{for(const action of pending)change(action.requestId,{...action,ack:true});reload();return result;},error=>{const message=`Inbox context was not confirmed. Review the source and retry. ${error instanceof Error?error.message:String(error)}`;for(const action of pending)change(action.requestId,{...action,error:message});reload();throw new Error(message);}).finally(()=>submissions.current.delete(submissionId));
     submissions.current.set(submissionId,operation);return operation;
   },[change,reload]);
   const act=useCallback(async(item:InboxItem,kind:string,draft?:string,targets?:string[])=>{
-    if(kind==="route"||kind==="route_manual"){
+    if(kind==="route"||kind==="route_manual"||kind==="route_new"){
       const key=JSON.stringify([kind,capture(item),targets,draft]);
-      const prior=records.current.findLast(action=>!action.ack&&action.submissionKey===key&&action.submissionId);
+      const prior=records.current.findLast(action=>action.submissionKey===key&&action.submissionId);
       const id=prior?.submissionId??crypto.randomUUID();
-      return submit([item],id,()=>api.inboxAction(item,kind,draft,id,targets),key);
+      const newAgentId=`agent_${id.replaceAll("-","")}`;
+      const review=await submit([item],id,async()=>{
+        if(kind==="route_new")await api.createAgent(newAgentId);
+        try{return await api.inboxAction(item,kind==="route_new"?"route_manual":kind,draft,id,kind==="route_new"?[newAgentId]:targets);}
+        catch(error){
+          if(kind==="route_new"){
+            const accepted=await api.inboxItem(item.signal.id).catch(()=>null);
+            if(accepted?.state==="done"&&accepted.agentIds.includes(newAgentId)&&accepted.review)return accepted.review;
+          }
+          throw error;
+        }
+      },key,kind==="route_new");
+      return kind==="route_new"&&!prior?.ack?{...review,destinationId:newAgentId}:review;
     }
     if(kind!=="resolve"&&kind!=="reopen"){const review=await api.inboxAction(item,kind,draft);reload();return review;}
     const latest=records.current.findLast(action=>signature(action.item,"scope")===signature(item,"scope"));
