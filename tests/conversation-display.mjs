@@ -21,7 +21,10 @@ const timeline=[
 ];
 const engine={chromium,webkit}[process.env.TEST_BROWSER??'chromium'];
 assert.ok(engine,'Choose a supported browser engine');
-const browser=await engine.launch(process.env.WEBKIT_EXECUTABLE?{executablePath:process.env.WEBKIT_EXECUTABLE}:{});
+const minimumFont=Number(process.env.TEST_MINIMUM_FONT_SIZE??0);
+assert.ok(Number.isInteger(minimumFont)&&minimumFont>=0&&minimumFont<=40);
+assert.ok(!minimumFont||engine===chromium,'Minimum font emulation requires Chromium');
+const browser=await engine.launch(minimumFont?{args:[`--blink-settings=minimumFontSize=${minimumFont},minimumLogicalFontSize=${minimumFont}`]}:process.env.WEBKIT_EXECUTABLE?{executablePath:process.env.WEBKIT_EXECUTABLE}:{});
 const context=await browser.newContext({timezoneId:'UTC'}),page=await context.newPage({viewport:{width:1280,height:850}});
 const writes=[],errors=[],metrics=[];
 try{
@@ -71,8 +74,14 @@ try{
    assert.ok(Math.abs(result.title-result.status)<.1,'Comparable header text shares one size');
    assert.ok(Math.abs(result.model-result.status)<.1,'Model inherits header typography once');
    assert.ok(!result.overflow,'Layout remains inside the viewport');
-   const clocks=await page.locator('time[data-time-visible="true"]').evaluateAll(nodes=>nodes.map(node=>({width:node.clientWidth,scroll:node.scrollWidth,font:getComputedStyle(node).fontSize,labelFont:getComputedStyle(node.firstElementChild).fontSize})));
+   await page.evaluate(()=>document.fonts.ready);
+   const clocks=await page.locator('time[data-time-visible="true"]').evaluateAll(nodes=>nodes.map(node=>{
+    const range=document.createRange();range.selectNodeContents(node);
+    return{width:node.clientWidth,scroll:node.scrollWidth,gap:node.nextElementSibling?.getBoundingClientRect().left-range.getBoundingClientRect().right};
+   }));
+   assert.ok(clocks.length>0,'The spacing check measures displayed timestamps');
    assert.ok(clocks.every(node=>node.scroll<=node.width+1),`Visible clocks fit: ${JSON.stringify({width,zoom,scale,clocks})}`);
+   assert.ok(clocks.every(node=>node.gap==null||node.gap>0),`Timestamp text stays separated from row content: ${JSON.stringify({width,zoom,scale,clocks})}`);
    assert.equal(await composer.inputValue(),'Retained local draft.');
    const first=page.locator('[data-entry="10"] time');
    assert.ok(await first.isVisible(),'The first timeline timestamp stays available at narrow widths');
