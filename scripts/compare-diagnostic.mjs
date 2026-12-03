@@ -46,7 +46,8 @@ export function compareDiagnostic(expected,actual,spec,{bytes=8192,items=30}={})
 }
 
 // Internal file diagnostic; it performs no source or application mutations.
-if(process.argv[1]&&pathToFileURL(await realpath(process.argv[1])).href===import.meta.url)try{
+const invoked=process.argv[1]?await realpath(process.argv[1]).catch(()=>null):null;
+if(invoked&&pathToFileURL(invoked).href===import.meta.url)try{
  const [expected,actual,spec,bytes='8192',items='30',...extra]=process.argv.slice(2);
  if(!expected||!actual||!spec||extra.length)throw Error('Expected three input files');
  const inputs=await Promise.all([expected,actual,spec].map(async path=>JSON.parse(await readFile(path,'utf8'))));

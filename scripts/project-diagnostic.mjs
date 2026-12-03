@@ -23,7 +23,8 @@ export function projectDiagnostic(raw,select,{bytes,items}) {
 }
 
 // Internal diagnostics: node scripts/project-diagnostic.mjs FILE JQ_FILTER [BYTES] [ITEMS]
-if(process.argv[1]&&pathToFileURL(await realpath(process.argv[1])).href===import.meta.url)try {
+const invoked=process.argv[1]?await realpath(process.argv[1]).catch(()=>null):null;
+if(invoked&&pathToFileURL(invoked).href===import.meta.url)try {
  const [file,filter,bytes='8192',items='30',...extra]=process.argv.slice(2);
  const budget=Number(bytes),limit=Number(items);
  if(!file||!filter||extra.length||!Number.isSafeInteger(budget)||budget<1||!Number.isSafeInteger(limit)||limit<1)throw Error();

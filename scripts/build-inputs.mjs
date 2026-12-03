@@ -1,7 +1,7 @@
 import {readFile,realpath} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {isAbsolute,relative,resolve,sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {pathToFileURL} from 'node:url';
 
 // Archived build trees must resolve their declared packages within the configured bundler root.
 // This read-only check applies to artifact assembly; ordinary workspace layouts remain supported.
@@ -20,7 +20,8 @@ export async function verifyBuildInputs(root,packages){
  }
  return {packageRoots:packages.length,dependencies,resolutionVerified:true};
 }
-if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+const invoked=process.argv[1]?await realpath(process.argv[1]).catch(()=>null):null;
+if(invoked&&pathToFileURL(invoked).href===import.meta.url){
  const [root,...packages]=process.argv.slice(2);
  if(!root||!packages.length)throw Error('Artifact root and package directories are required');
  console.log(JSON.stringify(await verifyBuildInputs(root,packages)));
