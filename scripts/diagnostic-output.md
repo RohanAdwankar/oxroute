@@ -16,7 +16,10 @@ records and output blocks; selecting fields alone does not bound their values.
 Terminal output caps and presentation truncation operate too late to provide
 this preflight.
 Use a conservative whole-call default of at most 8192 serialized UTF-8 bytes,
-including every emitted block. Split larger diagnostics into independent source
+including every emitted block. Choose a smaller budget that fits remaining
+conversation context; a transport-safe aggregate can still exceed that context.
+Apply the same byte-preflighted semantic projection to repository text and API
+data. Narrow selectors and split larger diagnostics into independent source
 records or semantic sections before emission; retain raw originals privately.
 This diagnostic default does not limit source access or requested artifact delivery.
 
@@ -115,11 +118,14 @@ or short neighboring line does not bound a long matching line. If a selected
 whole line exceeds the budget, select a smaller relevant field or use a separate
 bounded source read. Rejected emissions produce no partial source output.
 
-For long text, discover section headings privately and select the current
-authoritative section before selecting its content. Keep historical matches and
+Before scoped repository reads, verify the root from workspace metadata and
+nested paths from bounded directory/file listings. Derive paths from that
+inventory rather than conventional directory guesses. For long text, discover
+section headings privately and select the current authoritative section before
+selecting its content. Keep historical matches and
 raw search results private; project independent sections separately through the
 same whole-call byte and cardinality guard. Search context windows and terminal
-token caps do not bound aggregate output.
+token caps and line counts do not bound aggregate output.
 
 This is a reusable caller preflight, not a global tool-transport interceptor.
 Callers must route their complete intended text emission through it. Provider
