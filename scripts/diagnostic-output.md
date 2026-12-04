@@ -109,8 +109,11 @@ text(shape);
 ```
 
 After inspecting the actual schema, decode one representation once and supply an
-explicit selector for that schema. Combine every intended diagnostic value into
-one projection and call `text()` only after `projectDiagnostic` returns. The
+explicit semantic scalar projection for each selected record, including a single
+record. Selecting a whole record can retain nested source content even when it
+passes size limits; choose each needed field rather than returning the record.
+Combine every intended diagnostic value into one projection and call `text()`
+only after `projectDiagnostic` returns. The
 function checks nested array/map cardinality and the complete serialized UTF-8
 size before returning any output. Keep recursive tool content and binary payloads
 out of the selection. Preserve requested artifact delivery separately.
