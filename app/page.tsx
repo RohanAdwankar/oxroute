@@ -606,6 +606,7 @@ export default function Home() {
       const generation=++routingGeneration.current;
       if(!routingReturn.current)routingReturn.current={focus,cursor:inboxAt,scroll:document.querySelector("[data-inbox-scroll]")?.scrollTop??0};
       setRouting(item.signal.id);
+      setInboxOpen(true);
       setTicked(new Set(!item.recommendation && item.suggested ? [item.suggested] : []));
       setFocus("fleet");
       // Start on the agent this thread already belongs to, if it has one.
@@ -1104,7 +1105,7 @@ export default function Home() {
   const knownTags = [...new Set(Object.values(snapshot.tags).flat())].sort();
   const clearRouting = (restore=true) => {
     routingGeneration.current++;
-    setRouting(null);
+    setInboxOpen(!inboxCollapsed.current);setRouting(null);
     setTicked(new Set());
     const previous=routingReturn.current;routingReturn.current=null;
     if(previous&&restore){
@@ -1527,11 +1528,8 @@ export default function Home() {
         onMode={(mode: Mode) => {if (mode !== snapshot.mode) setting(() => api.setMode(mode));}}
         onNextActionMode={(mode: Mode) => setting(() => api.setNextActionMode(mode))}
         onNextActionSuggestions={(enabled: boolean) => setting(() => api.setNextActionSuggestions(enabled))}
-        inboxOpen={Boolean(selected) || inboxOpen}
-        onInbox={() => {
-          if (selected) clearRouting();
-          setInboxVisible(selected ? false : !inboxOpen);
-        }}
+        inboxOpen={inboxOpen}
+        onInbox={() => setInboxVisible(!inboxOpen)}
         tasksOpen={!selected && tasksOpen}
         onTasks={() => {
           if (selected) {
@@ -1577,7 +1575,7 @@ export default function Home() {
       <div data-automatic-sidebars data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden" style={{"--inbox-width":`${inboxWidth}px`,"--task-width":`${taskWidth}px`} as CSSProperties}>
         {selected || detail.values.navigation==="all" ? (
           <>
-            <div data-inbox-pane data-pane-open={Boolean(selected)||inboxOpen} inert={!selected&&!inboxOpen?true:undefined} aria-hidden={!selected&&!inboxOpen?true:undefined} className="min-w-0 shrink overflow-hidden motion-safe:transition-[width,height,flex-basis,transform]" style={selected?undefined:{width:inboxOpen?`min(${inboxWidth}px, 100vw)`:0,transform:inboxOpen?undefined:"translateX(-100%)"}}>
+            <div data-inbox-pane data-pane-open={inboxOpen} inert={!inboxOpen?true:undefined} aria-hidden={!inboxOpen?true:undefined} className="min-w-0 shrink overflow-hidden motion-safe:transition-[width,height,flex-basis,transform]" style={selected&&inboxOpen?undefined:{width:inboxOpen?`min(${inboxWidth}px, 100vw)`:0,transform:inboxOpen?undefined:"translateX(-100%)"}}>
               <div className="flex h-full min-h-0" style={{width:selected?"100%":`min(${inboxWidth}px, 100vw)`}}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
