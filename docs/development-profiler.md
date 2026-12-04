@@ -1,6 +1,16 @@
 # Development Speed Profiler
 
-The read-only profiler at `/profiler` measures request revisions against retained structured completion evidence. It does not change tasks, permissions, source messages, or deployment state.
+The profiler at `/profiler` has two separate cohorts: evidence-reconciled request traces, and historical structured completion evidence. The page is read-only. Internal request-trace reconciliation changes only profiling metadata, never tasks, permissions, source messages, or deployment state.
+
+## Reconciled Request Ledger
+
+`POST /api/development-profile/traces` accepts the existing Focus identity, one bounded `trace`, and an `expectedRevision` for updates. New records omit `expectedRevision`. The trace binds an actual initial human entry to its owning origin conversation; revision entries remain separate. Contributors require existing conversations and their own retained participation evidence. Deployment, result and verification milestones each cite a nonempty source-owned result. Human waiting intervals require an actual recorded agent question and a later actual human reply. Explanations retain the semantic connection and material uncertainty; mechanical eligibility does not prove that a cited result is a successful deployment or that a reply answered the question.
+
+The store validates every citation's actual kind, ownership, content and chronology. Trace titles contain two to four words, vectors and text are bounded, identical retries preserve revision, and conflicting updates require reconciliation. Two outcomes triggered by the same human entry retain distinct identities. A later request revision leaves earlier milestones in history but withdraws current deployment qualification until a matching later milestone exists. Missing deployment evidence is labeled deployment-unverified, not undone.
+
+Reconciled timelines start at the initial human request and end at the retained deployment-command result, or the current observation when deployment is unverified. Source record time is distinct from exact service activation and outcome verification. Every explicitly declared contributor receives its own lane; the profiler does not manufacture a contributor from a shared repository or unrelated runtime overlap. Human wait intervals can overlap activity and are not added to elapsed wall time again. No recorded waits does not mean zero waiting. Unclassified time never becomes confirmed idle by subtraction.
+
+The recording contract fields are `outcomeId`, `title`, `originAgentId`, `sourceAgentId`, `initialRequestEntryId`, `revisionEntryIds`, `contributors`, `milestones`, `waits` and `assessment`. Contributor fields are `agentId`, `role` (implementation, review or coordination), and `evidenceEntryIds`. Milestone fields are `kind` (deployment, result or verification), `evidenceEntryId`, and `explanation`. Wait fields are `kind` (human, queue or external), `startEntryId`, nullable `endEntryId`, and `explanation`. The returned trace identity and revision are reused for reconciliation; the profiler never closes an owning task.
 
 ## Measurement Boundaries
 
@@ -13,3 +23,9 @@ Mutually exclusive owner, Focus, parallel and unclassified segments partition th
 ## Coordination Efficiency
 
 Coordinator administration is a first-class cost, distinct from implementation. Batch compatible small operations, consume native structured receipts directly, and send one necessary handoff with the relevant evidence. Avoid duplicate note/readback cycles and separate round trips solely to generate identifiers when the same authorized operation can provide them. Preserve required source inspection, evidence validation, consent and independent review. Record observable tool and coordinator intervals separately; never classify bookkeeping as productive implementation or as waiting for the user.
+
+## Forward Timing Records
+
+New turns persist start and terminal timestamps, actor, actual latest human context, trigger kind and durable turn identity in `development_turns`. A human context is an inspection anchor, not an assertion that the turn worked on that request. Duplicate starts and finishes retain the first recorded timestamps. Failed telemetry writes emit warnings and preserve runtime execution. Restarted or stopped turns without a recorded finish remain open observations rather than invented active durations.
+
+The historical viewer alone cannot supply source-grounded initial-request grouping, deployment events, all contributors or genuine human waits; the reconciled ledger supports those with explicit retained evidence. Remaining coverage gaps include a complete fleet request inventory, native reviewer sessions not registered as Oxroute conversations, exact service-activation timestamps where only command-completion evidence survives, and positively confirmed idle intervals. Durable turn timing and the ledger do not claim that those gaps have already been recovered. Structured live reports can describe artifact writes and must not be presented as deployment events.
