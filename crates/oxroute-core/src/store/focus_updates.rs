@@ -398,9 +398,14 @@ mod tests {
         assert!(store.publish_focus_update("focus",&stale,now()).is_err(),"Delegated work still requires results after its actual human revision");
         for owner in ["focus","source"] {
             let task=TaskItem{id:format!("task-{owner}"),text:"Tracked outcome".into(),status:crate::model::TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),agent_id:owner.into(),position:0.0,images:vec![],created_at:now(),updated_at:now()};store.save_task(&task).unwrap();
+            store.save_task_note(&crate::model::TaskNote{id:format!("note-{owner}"),task_id:task.id.clone(),text:"Inspected requested result".into(),agent_id:"source".into(),at:now()}).unwrap();
             let mut bound=u.clone();bound.request_id=uuid::Uuid::new_v4().to_string();bound.task_id=Some(task.id.clone());
             assert_eq!(store.publish_focus_update("focus",&bound,now()).is_ok(),owner=="source","Optional task ownership follows the cited worker, independently of delegation origin");
-            assert_eq!(store.tasks().unwrap().into_iter().find(|t|t.id==task.id).unwrap().status,crate::model::TaskStatus::Incomplete,"Publication never closes or approves tracking work");
+            bound.request_id=uuid::Uuid::new_v4().to_string();bound.task_id=None;
+            assert!(store.publish_focus_update("focus",&bound,now()).is_ok(),"An optional task can be omitted without changing result ownership");
+            let saved=store.tasks().unwrap().into_iter().find(|t|t.id==task.id).unwrap();
+            assert_eq!(saved.agent_id,owner,"Note authorship never transfers task ownership");
+            assert_eq!(saved.status,crate::model::TaskStatus::Incomplete,"Publication never closes or approves tracking work");
         }
         let empty=store.add_work_entry("source",now(),"Inspection","Read artifact metadata","","").unwrap().id;
         let foreign=store.add_work_entry("other",now(),"Inspection","Read artifact metadata","records=2","").unwrap().id;

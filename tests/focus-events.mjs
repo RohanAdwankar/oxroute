@@ -156,7 +156,7 @@ try{
   if(name==='INTERFACE_GUIDANCE')assert.ok((await readFile(new URL('../AGENTS.md',import.meta.url),'utf8')).includes(instruction.trim()),'Runtime interface guidance matches the maintained repository instructions');
   const scopes=[['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]];
   for(const [scope,turn] of scopes)assert.ok(turn.input.some(input=>input.text?.includes(instruction)),`${scope} turns retain canonical ${name}`);
-  if(name==='BEHAVIOR_MAINTENANCE_GUIDANCE'&&process.env.GUIDANCE_EVIDENCE){
+  if(name===(process.env.GUIDANCE_EVIDENCE_NAME??'BEHAVIOR_MAINTENANCE_GUIDANCE')&&process.env.GUIDANCE_EVIDENCE){
    const evidence={guidance:name,bytes:Buffer.byteLength(instruction),sha256:createHash('sha256').update(instruction).digest('hex'),scopes:scopes.map(([scope,turn])=>({scope,included:turn.input.some(input=>input.text?.includes(instruction))}))};
    await writeFile(process.env.GUIDANCE_EVIDENCE,JSON.stringify(evidence,null,2));
   }
