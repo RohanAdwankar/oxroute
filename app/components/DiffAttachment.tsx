@@ -4,8 +4,14 @@ import { DiffCode } from "./DiffCode";
 import type { DiffQuote } from "../lib/drafts";
 import { Icon } from "./Icon";
 import {inboxSourceHref} from "../lib/inbox-context";
+import {isTaskQuote} from "../lib/task-context";
+import {ConversationLink} from "./ConversationLink";
 
 export default function DiffAttachment({ quote, onRemove, owner }: { quote: DiffQuote; onRemove?: () => void; owner?:{agentId:string;entryId:number} }) {
+  if(isTaskQuote(quote)){const source=quote.reference!;return <section aria-label="Attached task context" className="flex min-w-0 items-start gap-2 border-l-2 border-rule py-1 pl-3 text-[12px]">
+    <div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2 text-[11px] text-mid"><span className="truncate">{source.title}</span>{source.agentId&&<ConversationLink id={source.agentId} aria-label="Open task conversation" title="Open conversation" className="shrink-0 hover:text-ink"><Icon name="open" size={12}/></ConversationLink>}</div><div className="max-h-28 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{quote.rows[0]?.text}</div></div>
+    {onRemove&&<button aria-label="Remove task context" title="Remove source" onClick={onRemove} className="shrink-0 cursor-pointer p-1"><Icon name="discard" size={13}/></button>}
+  </section>;}
   if(quote.inbox){const href=inboxSourceHref(quote.inbox.url);return <section aria-label="Attached Inbox context" className="flex min-w-0 items-start gap-2 border-l-2 border-rule py-1 pl-3 text-[12px]">
     <div className="min-w-0 flex-1"><div className="flex min-w-0 items-center gap-2 text-[11px] text-mid"><span className="truncate">{quote.inbox.label}</span>{href&&<a href={href} target="_blank" rel="noreferrer" aria-label="Open attached source" title="Open source" className="shrink-0 hover:text-ink"><Icon name="external" size={12}/></a>}</div><div className="max-h-28 overflow-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{quote.rows[0]?.text}</div></div>
     {onRemove&&<button aria-label="Remove Inbox context" title="Remove source" onClick={onRemove} className="shrink-0 cursor-pointer p-1"><Icon name="discard" size={13}/></button>}

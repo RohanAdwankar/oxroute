@@ -4,9 +4,10 @@ import { draftFor, keepDraft } from "../lib/drafts";
 import type { TaskItem } from "../lib/types";
 import { Icon } from "./Icon";
 import { TaskApproval } from "./TaskApproval";
+import {startTaskDrag,type TaskDragContext} from "../lib/task-context";
 
 export const TaskActions = createContext<{
-  tasks: TaskItem[]; embedded?: boolean; busy: (id: string) => boolean;
+  tasks: TaskItem[]; contextFor:(task:TaskItem)=>TaskDragContext; embedded?: boolean; busy: (id: string) => boolean;
   approve: (task: TaskItem) => void; approveAll: (task: TaskItem) => void; correct: (task: TaskItem) => void;
 } | null>(null);
 
@@ -28,7 +29,7 @@ export function TaskReference({ id, open }: { id: string; open: () => void }) {
     finally{setPending(false);}
   };
   return <span onKeyDown={event => { if (["Enter", " ", "Tab"].includes(event.key)) event.stopPropagation(); }} data-task-reference={id} data-task-card={actions.embedded?id:undefined} className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 bg-band px-1.5 py-0.5 align-baseline text-[0.9em]">
-    <button type="button" aria-label={`Task ${task.text}`} title="Open task" onClick={event => { event.stopPropagation(); open(); }}
+    <button type="button" draggable data-task-drag={task.id} onDragStart={event=>startTaskDrag(event,task,actions.contextFor(task))} aria-label={`Task ${task.text}`} title="Open task" onClick={event => { event.stopPropagation(); open(); }}
       className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-left text-ink hover:text-mid">
       <Icon name="tasks" size={12} />{task.text}
     </button>
