@@ -28,6 +28,16 @@ impl InboxReview {
 }
 
 impl Store {
+    pub(super) fn refresh_response_policy(c:&Connection)->Result<()> {
+        let tx=c.unchecked_transaction()?;
+        let saved:Option<String>=tx.query_row("SELECT value FROM kv WHERE key='inbox-assessment-policy'",[],|r|r.get(0)).optional()?;
+        if saved.as_deref()==Some(crate::recommendations::RESPONSE_GUIDANCE) {return Ok(());}
+        // A corrected semantic policy must reach retained automatic assessments too.
+        tx.execute("DELETE FROM kv WHERE key LIKE 'routing-advice:%'",[])?;
+        tx.execute("UPDATE kv SET value=json_set(value,'$.state','unreviewed','$.reason','') WHERE key LIKE 'inbox-review:%' AND json_extract(value,'$.resolvedBy') IS NULL AND json_extract(value,'$.resolvedActionId') IS NULL",[])?;
+        tx.execute("INSERT INTO kv(key,value) VALUES('inbox-assessment-policy',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[crate::recommendations::RESPONSE_GUIDANCE])?;
+        tx.commit()?;Ok(())
+    }
     pub(super) fn decorate_inbox_review(c:&Connection,item:&mut InboxItem)->Result<()> {
         item.context_revision=c.query_row("SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key=?1),0)",[format!("inbox-context-revision:{}:{}",item.signal.source,item.signal.conversation)],|r|r.get(0))?;
         let saved:Option<String>=c.query_row("SELECT value FROM kv WHERE key=?1",[format!("inbox-review:{}",item.signal.id)],|r|r.get(0)).optional()?;
@@ -253,6 +263,63 @@ impl Store {
 #[cfg(test)]
 mod evidence_tests {
     use super::*;
+    #[test]
+    fn changed_assessment_policy_rechecks_automatic_results_without_new_arrivals()->Result<()> {
+        let store=Store::in_memory()?;store.set("inbox-dm:workspace:direct","true")?;
+        let signal=Signal{id:"incoming".into(),source:crate::inbox::SLACK.into(),conversation:"workspace:reader:direct".into(),thread_key:"100".into(),external_id:"100".into(),author:"sender".into(),text:"Current source content".into(),at:100.0,label:"Source conversation".into(),attachments:vec![],root:true};
+        store.import_inbox(&signal,"")?;let item=store.inbox_item(&signal.id)?.unwrap();
+        let choice=crate::recommendations::RoutePrediction{attention:"no_response_needed".into(),evidence_message_ids:vec!["100".into()],action:"discard".into(),agent_ids:vec![],reason:"Retained automatic assessment".into()};
+        store.save_routing_advice(&signal.id,item.revision,&serde_json::json!({"contextRevision":item.context_revision}),choice,0)?;
+        let mut saved=store.inbox_review(&signal.id)?;saved.draft=Some("Retained draft".into());store.set(&format!("inbox-review:{}",signal.id),&serde_json::to_string(&saved)?)?;
+        let boundary=store.inbox_snapshot(100)?.1;
+        store.with(Store::refresh_response_policy)?;
+        assert_eq!(store.inbox_review(&signal.id)?.state,"no_response_needed","An unchanged policy retains the completed automatic assessment");
+        store.set("inbox-assessment-policy","Earlier semantic guidance")?;store.with(Store::refresh_response_policy)?;
+        assert_eq!(store.inbox_review(&signal.id)?.state,"unreviewed");
+        assert!(store.get(&format!("routing-advice:{}",signal.id))?.is_none(),"A stale cached recommendation cannot block reinspection");
+        assert_eq!(store.inbox_review(&signal.id)?.draft.as_deref(),Some("Retained draft"));
+        assert_eq!(store.inbox_snapshot(100)?.1,boundary,"Policy maintenance never imports old history as a new arrival");
+        assert_eq!(store.inbox_item(&signal.id)?.unwrap().signal.at,signal.at);
+        let item=store.inbox_item(&signal.id)?.unwrap();
+        let action=InboxAction{members:vec![],request_id:"explicit-resolution".into(),revision:item.revision,context_revision:item.context_revision,action:"resolve".into(),target:None,targets:vec![],recommendation_id:None,draft:None};
+        store.save_inbox_action(&signal.id,&action,"reader",None,None)?;
+        store.set("inbox-assessment-policy","Another semantic revision")?;store.with(Store::refresh_response_policy)?;
+        assert_eq!(store.inbox_review(&signal.id)?.state,"resolved","Policy changes preserve explicit human dispositions");
+        assert_eq!(store.inbox_review(&signal.id)?.draft.as_deref(),Some("Retained draft"));
+        Ok(())
+    }
+    #[test]
+    fn unresolved_exact_source_reviews_override_automated_dispositions()->Result<()> {
+        for state in ["response_needed","investigating","drafted"] {
+            let store=Store::in_memory()?;store.set("inbox-dm:workspace:direct","true")?;
+            let conversation="workspace:reader:direct";
+            let mut raw=serde_json::json!({"ts":"100","user":"sender","text":"Revised source requirement"});
+            store.observe_slack_dm(conversation,&raw,101.0)?;
+            let mut signal=Signal{id:"incoming".into(),source:crate::inbox::SLACK.into(),conversation:conversation.into(),thread_key:"100".into(),external_id:"100".into(),author:"sender".into(),text:"Revised source requirement".into(),at:100.0,label:"Source conversation".into(),attachments:vec![],root:true};
+            store.import_inbox(&signal,"")?;
+            let item=store.inbox_item(&signal.id)?.unwrap();
+            store.save_inbox_assessment(&signal.id,item.revision,item.context_revision,"no_response_needed","Automated source assessment",&["100".into()])?;
+            assert_eq!(store.inbox_review(&signal.id)?.state,"no_response_needed","Collection alone never creates a response obligation");
+            let mut review=store.inbox_review(&signal.id)?;review.draft=Some("Retained local draft".into());
+            store.set(&format!("inbox-review:{}",signal.id),&serde_json::to_string(&review)?)?;
+            let mut triage=store.focus_inbox(Some("slack"),Some("direct:100"))?.items.remove(0);
+            let destination:Agent=serde_json::from_value(serde_json::json!({"id":"existing-worker","name":"Source review","backend":"codex","model":"fixture","cwd":"/work","status":"working","lastActivity":101.0,"updatedAt":101.0}))?;
+            store.create_agent(&destination)?;
+            triage.state=state.into();triage.summary="Source requirement remains outstanding".into();triage.conversation_id=Some("existing-worker".into());
+            store.update_focus_inbox(&super::super::FocusInboxUpdate{items:vec![triage],..Default::default()},102.0)?;
+            let projected=store.inbox_item(&signal.id)?.unwrap();
+            assert_eq!(projected.review.as_ref().unwrap().state,"response_needed");
+            assert_eq!(projected.review.as_ref().unwrap().draft.as_deref(),Some("Retained local draft"));
+            assert_eq!(projected.state,InboxState::Waiting,"Internal routing metadata does not complete source work");
+            assert_eq!(store.inbox_snapshot(100)?.2,1);
+            let resolve=InboxAction{members:vec![],request_id:"explicit-resolution".into(),revision:projected.revision,context_revision:projected.context_revision,action:"resolve".into(),target:None,targets:vec![],recommendation_id:None,draft:None};
+            store.save_inbox_action(&signal.id,&resolve,"reader",None,None)?;
+            assert_eq!(store.inbox_review(&signal.id)?.state,"resolved","An explicit human disposition takes precedence");
+            raw["text"]=serde_json::json!("Further source revision");raw["edited"]=serde_json::json!({"ts":"103"});
+            store.observe_slack_dm(conversation,&raw,104.0)?;signal.text="Further source revision".into();store.import_inbox(&signal,"")?;
+            assert_eq!(store.inbox_review(&signal.id)?.state,"unreviewed","A prior source revision cannot classify a later edit");
+        }Ok(())
+    }
     #[test]
     fn reviewed_source_evidence_projects_without_closing_work()->Result<()> {
         for (owner,sender) in [("reader-a","source-a"),("reader-b","source-b")] {
