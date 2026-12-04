@@ -26,6 +26,7 @@ import { TaskComposer } from "./components/TaskComposer";
 import { Jump } from "./components/Jump";
 import { Inbox } from "./components/Inbox";
 import { TaskPanel } from "./components/TaskPanel";
+import {taskDragContext} from "./lib/task-context";
 import { FocusDecisionDeck } from "./components/FocusDecisionDeck";
 import { BoardView } from "./components/BoardView";
 import { captureClientFailures } from "./lib/client-failures";
@@ -1027,10 +1028,10 @@ export default function Home() {
   const searchTasks = useCallback((query: string) => { setTaskQuery(query); setTaskAt(0); setFocus("tasks"); }, []);
   const taskBusy = useCallback((id: string) => busy || id in savingTasks || id in creatingTasks, [busy, savingTasks, creatingTasks]);
   const taskActions = useMemo(() => ({
-    tasks: taskItems, embedded: focusOpen, busy: taskBusy,
+    tasks: taskItems, contextFor:(task:TaskItem)=>taskDragContext(task,taskItems,snapshot.taskNotes,taskAgents), embedded: focusOpen, busy: taskBusy,
     approve: (task: TaskItem) => void updateTask({ ...task, status: "complete" }, "approved", true),
     approveAll: approveTaskTree, correct: correctTask,
-  }), [taskItems, focusOpen, taskBusy, updateTask, approveTaskTree, correctTask]);
+  }), [taskItems, snapshot.taskNotes, taskAgents, focusOpen, taskBusy, updateTask, approveTaskTree, correctTask]);
   const createSubtask = useCallback((text: string, parent: TaskItem) => {
     setTaskQuery(""); return file(text, [], parent.agentId, parent.id);
   }, [file]);

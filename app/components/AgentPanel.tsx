@@ -18,6 +18,7 @@ import { Sketch, type SketchHandle } from "./composer/Sketch";
 import { acceptsFileDrop, useUploads } from "../lib/uploads";
 import { DRAFT_CHANGED, draftFor, keepDraft, diffsFor, keepDiffs, type DiffQuote } from "../lib/drafts";
 import {acceptsInboxDrop,inboxDrop,inboxQuoteKey} from "../lib/inbox-context";
+import {acceptsTaskDrop,taskDrop,taskQuoteKey} from "../lib/task-context";
 import { speak, useDictation } from "../lib/dictation";
 import { usePinnedMessages } from "../lib/pinned-messages";
 import DiffAttachment from "./DiffAttachment";
@@ -750,7 +751,7 @@ export function AgentPanel({
       data-agent-panel
       className="flex min-h-0 min-w-0 flex-1 flex-col"
       onDragOver={(event) => {
-        if(acceptsInboxDrop(event.dataTransfer)){event.preventDefault();event.dataTransfer.dropEffect="copy";setDraggingInbox(true);return;}
+        if(acceptsInboxDrop(event.dataTransfer)||acceptsTaskDrop(event.dataTransfer)){event.preventDefault();event.dataTransfer.dropEffect="copy";setDraggingInbox(true);return;}
         if (!acceptsFileDrop(event.dataTransfer)) return;
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
@@ -763,10 +764,10 @@ export function AgentPanel({
         }
       }}
       onDrop={(event) => {
-        if(acceptsInboxDrop(event.dataTransfer)){
+        if(acceptsInboxDrop(event.dataTransfer)||acceptsTaskDrop(event.dataTransfer)){
           event.preventDefault();event.stopPropagation();setDraggingInbox(false);setInboxDropError("");
-          try{const quote=inboxDrop(event.dataTransfer);setDiffs(current=>current.some(saved=>inboxQuoteKey(saved)===inboxQuoteKey(quote))?current:[...current,quote]);}
-          catch(error){setInboxDropError(error instanceof Error?error.message:"Could not attach the Inbox source.");}
+          try{const task=acceptsTaskDrop(event.dataTransfer),quote=task?taskDrop(event.dataTransfer):inboxDrop(event.dataTransfer),key=task?taskQuoteKey:inboxQuoteKey;setDiffs(current=>current.some(saved=>key(saved)===key(quote))?current:[...current,quote]);}
+          catch(error){setInboxDropError(error instanceof Error?error.message:"Could not attach the source.");}
           return;
         }
         if (!acceptsFileDrop(event.dataTransfer)) return;

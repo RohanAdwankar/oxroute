@@ -191,6 +191,7 @@ uv run --no-project python "$repository/tests/inbox-source-audit.py" "$database"
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/trusted-intake.mjs)
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/inbox-actions.mjs)
 TEST_URL=http://127.0.0.1:3939 node "$repository/tests/inbox-drag.mjs"
+TEST_URL=http://127.0.0.1:3939 node "$repository/tests/task-context-drag.mjs"
 (cd "$repository" && TEST_MATH_RENDERER="$math/render.mjs" node tests/math-rendering.mjs)
 TEST_URL=http://127.0.0.1:3939 node "$repository/tests/math-rendering-web.mjs"
 (cd "$repository" && TEST_URL=http://127.0.0.1:3939 TEST_DAEMON="$release/bin/oxrouted" node tests/card-automation.mjs)
