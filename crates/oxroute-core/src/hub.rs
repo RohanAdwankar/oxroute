@@ -2278,13 +2278,13 @@ impl Hub {
              When the user requests browser interaction, GET that list first and reuse your conversation's \
              browser, or POST {{\"agentId\":\"{id}\"}} to create it. It opens beside this conversation. \
              GET /api/browsers/<id> returns control state and tabs. GET /api/browsers/<id>/snapshot \
-             returns the current URL, accessibility tree and 1280 by 800 viewport; \
+             returns the current URL, accessibility tree and actual viewport width/height (default 1280 by 800); \
              GET /api/browsers/<id>/frame returns a JPEG screenshot. Save images in this turn's \
              artifact directory before inspecting them. POST /api/browsers/<id>/action with \
-             your agentId plus one action: navigate (url), click or move (x,y), type (text), \
+             your agentId and context from the latest browser info, plus one action: navigate (url), click or move (x,y), type (text), \
              key (key and optional modifiers: Alt=1, Control=2, Meta=4, Shift=8), \
-             scroll (x,y,deltaX,deltaY), back, forward, reload, newTab, selectTab or closeTab (target). \
-             Coordinates use the screenshot's unscaled viewport. Check the current page after actions. \
+             scroll (x,y,deltaX,deltaY), resize (width,height), back, forward, reload, newTab, selectTab or closeTab (target). \
+             Coordinates use the screenshot's unscaled viewport and reported dimensions. Re-read browser info after a page, tab or viewport change; stale contexts are rejected. Check the current page after actions. \
              When human=true or an action reports human control, stop browser input and hand the \
              session to the user. Resume agent returns control and wakes this conversation. \
              Never call browser claim, control or delete endpoints or obtain controller credentials. \
