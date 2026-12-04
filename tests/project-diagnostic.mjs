@@ -19,6 +19,14 @@ for(const project of [projectDiagnostic,runInNewContext(`(${projectDiagnostic.to
  for(const [value,expected]of [[undefined,{type:'undefined'}],[null,{type:'null'}],[true,{type:'boolean'}],[7,{type:'number'}],['λ'.repeat(40),{type:'string'}],[[1,2],{type:'array',count:2}],[mixed,{type:'object',count:4}]]){
   const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:value,content:value},projectDiagnostic:project,text:output=>emitted.push(output)});
   assert.equal(emitted.length,1);const result=JSON.parse(emitted[0]);assert.deepEqual(result,{structured:expected,content:expected},'Schema probes preserve actual value types without enumerating scalars');
+  if(expected.type!=='object'){
+   const outer=[];runInNewContext(recipes[0],{raw:value,projectDiagnostic:project,text:output=>outer.push(output)});
+   assert.equal(outer.length,1);assert.deepEqual(JSON.parse(outer[0]),{envelope:expected},'Each independently returned envelope is classified before field access');
+  }
+ }
+ for(const [structured,type]of [[{},'undefined'],[{structuredContent:null},'null']]){
+  const optional=[];runInNewContext(recipes[0],{raw:{...structured,content:[{type:'text',text:'retained'}]},projectDiagnostic:project,text:output=>optional.push(output)});
+  assert.deepEqual(JSON.parse(optional[0]),{structured:{type},content:{type:'array',count:1}},'Optional structured data never hides the available rendered representation');
  }
  const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:mixed.text,content:mixed.list},projectDiagnostic:project,text:output=>emitted.push(output)});
  assert.deepEqual(JSON.parse(emitted[0]),{structured:{type:'string'},content:{type:'array',count:2}},'Each selected nested value is inspected independently');

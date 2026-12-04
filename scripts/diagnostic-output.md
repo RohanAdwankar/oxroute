@@ -97,10 +97,14 @@ const describe = value => {
   if (typeof value === "object") return {type: "object", count: Object.keys(value).length};
   return {type: typeof value};
 };
-const shape = projectDiagnostic(raw, value => ({
-  structured: describe(value.structuredContent),
-  content: describe(value.content),
-}), {bytes: 1000, items: 10});
+const shape = projectDiagnostic(raw, value => {
+  const envelope = describe(value);
+  if (envelope.type !== "object") return {envelope};
+  return {
+    structured: describe(value.structuredContent),
+    content: describe(value.content),
+  };
+}, {bytes: 1000, items: 10});
 text(shape);
 ```
 
