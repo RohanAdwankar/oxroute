@@ -52,7 +52,7 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
    if(!await row(n).isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
    await row(n).getByRole('button',{name:'Open Inbox item',exact:true}).click();
    assert.equal(await page.getByRole('button',{name:'Clear all inbox arrivals',exact:true}).isEnabled(),snapshot.inbox.some(item=>item.state==='waiting'),'Presentation clearing reflects pending scope without being invoked');
-   if(await page.evaluate(()=>innerWidth<640))await page.getByRole('button',{name:'collapse inbox',exact:true}).click();
+   if(await page.evaluate(()=>innerWidth<640)){await inboxToggle.click();assert.equal(await inboxToggle.getAttribute('aria-pressed'),'false','The source pane collapses while routing stays open');}
   };
   const inboxToggle=page.getByRole('button',{name:'Show or hide the inbox',exact:true});await inboxToggle.waitFor();
   if(await inboxToggle.getAttribute('aria-pressed')!=='true')await inboxToggle.click();
