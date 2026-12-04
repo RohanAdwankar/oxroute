@@ -91,9 +91,15 @@ state from inspected durable source or a bounded private file when a cache is
 absent or incompatible; do not depend on a previous turn having initialized it.
 
 ```js
+const describe = value => {
+  if (value === null) return {type: "null"};
+  if (Array.isArray(value)) return {type: "array", count: value.length};
+  if (typeof value === "object") return {type: "object", count: Object.keys(value).length};
+  return {type: typeof value};
+};
 const shape = projectDiagnostic(raw, value => ({
-  structured: typeof value.structuredContent,
-  contentCount: Array.isArray(value.content) ? value.content.length : 0,
+  structured: describe(value.structuredContent),
+  content: describe(value.content),
 }), {bytes: 1000, items: 10});
 text(shape);
 ```

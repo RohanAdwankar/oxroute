@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {projectDiagnostic} from '../scripts/project-diagnostic.mjs';
-import {mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,symlink,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -11,7 +11,17 @@ const syntax=spawnSync(process.execPath,['--check','--input-type=module','-'],{i
 const imported=spawnSync(process.execPath,['--input-type=module','-'],{input:program,encoding:'utf8'});assert.equal(imported.status,0,imported.stderr);assert.equal(imported.stdout,'','Imports from a non-file entry never run script commands');
 
 // Exercise the same function in Node and a restricted caller without encoding globals.
+const recipes=(await readFile(new URL('../scripts/diagnostic-output.md',import.meta.url),'utf8')).split('```js\n').slice(1).map(part=>part.split('```')[0]).filter(part=>part.includes('const shape = projectDiagnostic(raw'));
+assert.equal(recipes.length,1,'The maintained schema probe recipe is unambiguous');
+const recipeSyntax=spawnSync(process.execPath,['--check','--input-type=module','-'],{input:recipes[0],encoding:'utf8'});assert.equal(recipeSyntax.status,0,recipeSyntax.stderr);
 for(const project of [projectDiagnostic,runInNewContext(`(${projectDiagnostic.toString()})`)]){
+ const mixed={text:'sample',list:[1,2],empty:null,record:{first:1}};
+ for(const [value,expected]of [[undefined,{type:'undefined'}],[null,{type:'null'}],[true,{type:'boolean'}],[7,{type:'number'}],['λ'.repeat(40),{type:'string'}],[[1,2],{type:'array',count:2}],[mixed,{type:'object',count:4}]]){
+  const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:value,content:value},projectDiagnostic:project,text:output=>emitted.push(output)});
+  assert.equal(emitted.length,1);const result=JSON.parse(emitted[0]);assert.deepEqual(result,{structured:expected,content:expected},'Schema probes preserve actual value types without enumerating scalars');
+ }
+ const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:mixed.text,content:mixed.list},projectDiagnostic:project,text:output=>emitted.push(output)});
+ assert.deepEqual(JSON.parse(emitted[0]),{structured:{type:'string'},content:{type:'array',count:2}},'Each selected nested value is inspected independently');
  const raw={content:[{text:'ok'}],structuredContent:{rows:Array.from({length:40},(_,id)=>({id,detail:'private-value'.repeat(200)}))}};
  const budget={bytes:100,items:5};
  assert.throws(()=>project(raw,value=>value.structuredContent,budget));
