@@ -1,4 +1,5 @@
 """Compressed SQLite snapshots and review-only deployment rollback."""
+from contextlib import closing
 import gzip
 import hashlib
 import json
@@ -14,7 +15,7 @@ CHUNK = 8 * 1024**2
 
 def room(path):
     if shutil.disk_usage(path).free < HEADROOM:
-        raise RuntimeError('Backup would consume deployment disk headroom; services preserved')
+        raise RuntimeError('Backup would consume deployment disk headroom')
 
 
 def digest(stream):
@@ -28,31 +29,48 @@ def reviews_path(archive):
     return archive.with_name('reviews.jsonl.gz')
 
 
+def write_snapshot(snapshot, saved, archive):
+    if saved.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
+        raise RuntimeError('Database snapshot failed integrity validation')
+    with gzip.open(reviews_path(archive), 'wt', compresslevel=1) as reviews:
+        for key, value in saved.execute("SELECT key,value FROM kv WHERE key GLOB 'review:*'"):
+            reviews.write(json.dumps([key, value]) + '\n')
+            room(archive.parent)
+    original = hashlib.sha256()
+    with snapshot.open('rb') as source, gzip.open(archive, 'wb', compresslevel=1) as destination:
+        while block := source.read(CHUNK):
+            room(archive.parent)
+            original.update(block)
+            destination.write(block)
+    with gzip.open(archive, 'rb') as restored:
+        if original.digest() != digest(restored):
+            raise RuntimeError('Compressed database restore verification failed')
+    room(archive.parent)
+    print(f'Compressed and restore-verified {snapshot.stat().st_size / 1024**2:.1f} MiB to {archive.stat().st_size / 1024**2:.1f} MiB')
+
+
 def backup(database, archive):
-    # SQLite's online backup includes committed WAL pages and virtual indexes.
+    # Online callers retain a consistent copy, including WAL and virtual indexes.
     with tempfile.TemporaryDirectory(dir=archive.parent) as temporary:
         snapshot = Path(temporary) / 'snapshot.sqlite3'
-        with sqlite3.connect(database.as_uri() + '?mode=ro', uri=True) as source, sqlite3.connect(snapshot) as saved:
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as source, closing(sqlite3.connect(snapshot)) as saved:
             source.execute('BEGIN')
             source.execute('SELECT count(*) FROM sqlite_schema').fetchone()
             source.backup(saved, pages=256, progress=lambda *_: room(archive.parent))
-            if saved.execute('PRAGMA quick_check').fetchall() != [('ok',)]:
-                raise RuntimeError('Database snapshot failed integrity validation')
-            # Keep selective rollback streamable, preserving newer user data.
-            with gzip.open(reviews_path(archive), 'wt', compresslevel=1) as reviews:
-                for key, value in saved.execute("SELECT key,value FROM kv WHERE key GLOB 'review:*'"):
-                    reviews.write(json.dumps([key, value]) + '\n')
-                    room(archive.parent)
-        with snapshot.open('rb') as source, gzip.open(archive, 'wb', compresslevel=1) as destination:
-            while block := source.read(CHUNK):
-                room(archive.parent)
-                destination.write(block)
-        with snapshot.open('rb') as original, gzip.open(archive, 'rb') as restored:
-            if digest(original) != digest(restored):
-                raise RuntimeError('Compressed database restore verification failed')
-        size = snapshot.stat().st_size
-    room(archive.parent)
-    print(f'Compressed and restore-verified {size / 1024**2:.1f} MiB to {archive.stat().st_size / 1024**2:.1f} MiB')
+        with closing(sqlite3.connect(snapshot.as_uri() + '?mode=ro', uri=True)) as saved:
+            write_snapshot(snapshot, saved, archive)
+
+
+def backup_stopped(database, archive):
+    # The deployment caller stops writers before taking this storage-bounded image.
+    with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True, timeout=0, isolation_level=None)) as saved:
+        if saved.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] != 0:
+            raise RuntimeError('Database is busy; stop writers before backing up')
+        saved.execute('BEGIN EXCLUSIVE')
+        wal = database.with_name(database.name + '-wal')
+        if wal.exists() and wal.stat().st_size:
+            raise RuntimeError('Database changed before the backup lock; retry after writers stop')
+        write_snapshot(database, saved, archive)
 
 
 def restore_reviews(database, archive):
@@ -71,4 +89,4 @@ def restore_reviews(database, archive):
 
 if __name__ == '__main__':
     action, database, archive = sys.argv[1:]
-    {'backup': backup, 'restore-reviews': restore_reviews}[action](Path(database).resolve(), Path(archive).resolve())
+    {'backup': backup, 'backup-stopped': backup_stopped, 'restore-reviews': restore_reviews}[action](Path(database).resolve(), Path(archive).resolve())
