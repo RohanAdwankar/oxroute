@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
-import {fixtureState} from './fixture-state.mjs';
+import {fixtureState,fixturePresentation} from './fixture-state.mjs';
 
 export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screenshots}={}) {
  const read=async path=>{const r=await fetch(native+path);assert.ok(r.ok,`${path}: ${r.status}`);return r.json();};
@@ -28,6 +28,7 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
   await page.route('**/api/**',async route=>{
    const url=new URL(route.request().url()),path=url.pathname;
    if(path==='/api/version')return route.continue();
+   if(path==='/api/settings')return route.fulfill({json:fixturePresentation});
    if(path==='/api/state')return route.fulfill({json:{...fixtureState(snapshot,[]),inbox:snapshot.inbox.map(item=>({...item,contextRevision:(item.contextRevision??0)+sourceRevision})),inboxWaiting:snapshot.inboxWaiting,inboxClearThrough:snapshot.inboxClearThrough}});
    const n=items.findIndex(item=>path===`/api/intake/${encodeURIComponent(item.signal.id)}`);
    if(n>=0){
