@@ -11,6 +11,7 @@ const gates = new Map();
 const pending = query => { let release; const promise = new Promise(resolve => { release = resolve; }); gates.set(query,{promise,release}); };
 pending('quartz'); pending('cobalt'); pending('quartz r');
 const warmed = new Set(), requests = new Map(), failures = [];
+let pendingAgentReads=0;
 const requested=async query=>{for(let n=0;n<150;n++){if(requests.has(query))return;await page.waitForTimeout(20);}assert.fail('Search request did not start');};
 await page.addInitScript(() => { window.SharedWorker = class {port = {postMessage(){},close(){}}}; });
 await page.route('**/api/**', async route => {
@@ -29,8 +30,9 @@ await page.route('**/api/**', async route => {
  if(path.includes('/context/')) return route.fulfill({json:[{id:7,agentId:agents[0].id,kind:'said',text:'Matching context',detail:'',at:1}]});
  if(path.startsWith('/api/agents/')) {
   const id=path.split('/').at(-1); warmed.add(id);
-  await new Promise(resolve=>setTimeout(resolve,100));
-  return route.fulfill({json:{agent:agents.find(a=>a.id===id),timeline:[],hasEarlier:false,delivery:'start'}});
+  pendingAgentReads++;
+  try{await new Promise(resolve=>setTimeout(resolve,100));return await route.fulfill({json:{agent:agents.find(a=>a.id===id),timeline:[],hasEarlier:false,delivery:'start'}});}
+  finally{pendingAgentReads--;}
  }
  return route.fulfill({json:[]});
 });
@@ -82,8 +84,9 @@ try {
  await page.getByRole('button',{name:'Close search',exact:true}).click();
  await page.getByRole('button',{name:'Show or hide tasks',exact:true}).click();
  const taskSearch=page.getByRole('searchbox',{name:'Search tasks',exact:true});await taskSearch.fill('Retained task');if(process.env.SEARCH_SCREENSHOTS)await page.screenshot({path:process.env.SEARCH_SCREENSHOTS+'/task-search.png'});await clear(taskSearch);
- for(let i=0;i<100&&warmed.size<agents.length;i++) await page.waitForTimeout(20);
+ for(let i=0;i<100&&(warmed.size<agents.length||pendingAgentReads);i++) await page.waitForTimeout(20);
  assert.equal(warmed.size,agents.length,'Conversation prefetch resumes after closing search');
+ assert.equal(pendingAgentReads,0,'All delayed responses settle before route teardown');
  assert.equal(failures.length,0,'Cancellation does not report a client failure');
  console.log('Native results remain usable during a slow stored search; stale reads cancel; conversation prefetch pauses and resumes.');
 } finally { for(const gate of gates.values())gate.release(); await page.unrouteAll({behavior:'wait'}); await browser.close(); }
