@@ -603,7 +603,7 @@ export default function Home() {
   // has only just arrived can open the question it brought with it.
   const openRouting = useCallback(
     (item: InboxItem, agents: Agent[]) => {
-      const generation=++routingGeneration.current;
+      routingGeneration.current++;
       if(!routingReturn.current)routingReturn.current={focus,cursor:inboxAt,scroll:document.querySelector("[data-inbox-scroll]")?.scrollTop??0};
       setRouting(item.signal.id);
       setInboxOpen(true);
@@ -613,9 +613,8 @@ export default function Home() {
       const ordered=[...agents].sort((a,b)=>Number(b.id===snapshot.focusAgentId)-Number(a.id===snapshot.focusAgentId));
       const at = ordered.findIndex((a) => a.id === item.suggested);
       setFleetAt(at >= 0 ? at : 0);
-      void ensureRoutingFocus().catch(error=>{if(generation===routingGeneration.current)complain(error);});
     },
-    [focus,inboxAt,ensureRoutingFocus,complain,snapshot.focusAgentId],
+    [focus,inboxAt,snapshot.focusAgentId],
   );
   const routeAfterRefresh=useRef(openRouting);
   routeAfterRefresh.current=openRouting;
