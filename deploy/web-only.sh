@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 api=${OXROUTE_API:-http://127.0.0.1:8787}
 state=${OXROUTE_DEPLOY_STATE:-$HOME/.local/state/oxroute}
-request=$state/pending-deployment.json
+request=${OXROUTE_DEPLOY_REQUEST:-$state/pending-deployment.json}
 test -f "$request" || exit 0
 exec 9>"$state/deploy.lock"
 flock -n 9 || exit 0
