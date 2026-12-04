@@ -2,21 +2,23 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-interface PageContext { target: string; document: string; url: string; control: string }
+interface Viewport { width: number; height: number; generation: number }
+const pageSizes = [[960, 600], [1280, 800], [1920, 1080]];
+interface PageContext { viewport: Viewport; target: string; document: string; url: string; control: string }
 const modifiers = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
 const pointerButton = (button: number) => ["left", "middle", "right", "back", "forward"][button] ?? "none";
-export interface BrowserInfo { context?: PageContext; id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
+export interface BrowserInfo { width?: number; height?: number; context?: PageContext; id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
 const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
 interface AgentCursor { x: number; y: number; click: { x: number; y: number; sequence: number; age: number } | null }
 type ViewZoom = typeof zoomLevels[number];
-function ClickIndicator({ click }: { click: NonNullable<AgentCursor["click"]> }) {
+function ClickIndicator({ click, viewport }: { click: NonNullable<AgentCursor["click"]>; viewport: Viewport }) {
   const [age] = useState(click.age);
   const [visible, setVisible] = useState(true);
   useEffect(() => {
     const timer = setTimeout(() => setVisible(false), Math.max(0, 600 - age));
     return () => clearTimeout(timer);
   }, [age]);
-  return visible && <span data-agent-click aria-hidden="true" className="pointer-events-none absolute -ml-3 -mt-3 h-6 w-6 animate-ping rounded-full border-2 border-white bg-black/30 motion-reduce:animate-none" style={{ left: `${click.x / 1280 * 100}%`, top: `${click.y / 800 * 100}%`, animationDuration: "600ms", animationDelay: `${-age}ms`, animationIterationCount: 1, animationFillMode: "forwards" }} />;
+  return visible && <span data-agent-click aria-hidden="true" className="pointer-events-none absolute -ml-3 -mt-3 h-6 w-6 animate-ping rounded-full border-2 border-white bg-black/30 motion-reduce:animate-none" style={{ left: `${click.x / viewport.width * 100}%`, top: `${click.y / viewport.height * 100}%`, animationDuration: "600ms", animationDelay: `${-age}ms`, animationIterationCount: 1, animationFillMode: "forwards" }} />;
 }
 
 export async function browserApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
@@ -38,13 +40,16 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const stream = useRef<WebSocket | null>(null);
   const address = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const view = useRef<HTMLDivElement>(null);
   const receipt = useRef(0);
   const displayed = useRef<PageContext | null>(null);
   const incoming = useRef<PageContext | null>(null);
   const currentInfo = useRef<BrowserInfo | undefined>(undefined);
   const lastMove = useRef(0);
   const human = info?.human ?? false;
-  const ready = !!loadedContext && loadedContext.control === info?.context?.control && loadedContext.target === info.context.target && loadedContext.document === info.context.document && loadedContext.url === info.context.url;
+  const dimensions = loadedContext?.viewport ?? { width: 1280, height: 800, generation: 0 };
+  const pageSize = `${info?.width ?? 1280}x${info?.height ?? 800}`;
+  const ready = !!loadedContext && loadedContext.control === info?.context?.control && loadedContext.target === info.context.target && loadedContext.document === info.context.document && loadedContext.url === info.context.url && loadedContext.viewport.width === info.context.viewport.width && loadedContext.viewport.height === info.context.viewport.height && loadedContext.viewport.generation === info.context.viewport.generation;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -133,11 +138,11 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       if (!human) return;
       event.preventDefault(); event.stopPropagation();
       const box = screen.getBoundingClientRect();
-      send({ action: "scroll", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
+      send({ action: "scroll", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
     };
     screen.addEventListener("wheel", wheel, { passive: false });
     return () => screen.removeEventListener("wheel", wheel);
-  }, [human, send]);
+  }, [human, send, dimensions.width, dimensions.height]);
   const changeZoom = (value: ViewZoom) => {
     setZoom(value);
     try { localStorage.setItem(`oxroute.browser.${id}.zoom`, value); } catch { /* Keep the current view usable without storage. */ }
@@ -161,7 +166,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       <button aria-label="End browser" title="End browser" className="cursor-pointer px-1 text-faint hover:text-ink" onClick={() => void browserApi(`/${id}`, { controller: controller.current }, "DELETE").then(onEnd).catch(error => setError(String(error)))}>×</button>
     </header>
     {info?.tabs && info.tabs.length > 1 && <div aria-label="Browser tabs" className="flex shrink-0 gap-1 overflow-x-auto p-1 text-[12px]">{info.tabs.map(tab => <button key={tab.id} disabled={!human} aria-pressed={tab.id === info.target} className={`max-w-48 truncate px-2 py-1 disabled:opacity-50 ${tab.id === info.target ? "bg-band" : "text-faint"}`} onClick={() => send({ action: "selectTab", target: tab.id })}>{tab.title || tab.url || "New tab"}</button>)}</div>}
-    <form aria-label="Browser navigation" className="flex shrink-0 items-center gap-1 border-b border-rule p-1 text-[12px]" onSubmit={event => { event.preventDefault(); if (human && url.trim()) send({ action: "navigate", url: url.includes(":") ? url.trim() : `https://${url.trim()}` }); }}>
+    <form aria-label="Browser navigation" className="relative flex shrink-0 items-center gap-1 border-b border-rule p-1 text-[12px]" onSubmit={event => { event.preventDefault(); if (human && url.trim()) send({ action: "navigate", url: url.includes(":") ? url.trim() : `https://${url.trim()}` }); }}>
       <button type="button" aria-label="Browser back" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "back" })}>←</button>
       <button type="button" aria-label="Browser forward" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "forward" })}>→</button>
       <button type="button" aria-label="Browser reload" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "reload" })}>↻</button>
@@ -169,13 +174,28 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       <select aria-label="Browser view zoom" title="View zoom; use scrollbars to pan" value={zoom} onChange={event => changeZoom(event.target.value as ViewZoom)} className="min-w-0 shrink-0 cursor-pointer bg-band px-1 py-1 text-inherit">
         {zoomLevels.map(value => <option key={value} value={value}>{value === "fit" ? "Fit" : `${Number(value) * 100}%`}</option>)}
       </select>
+      <details className="shrink-0">
+        <summary aria-label="Browser options" title="Browser options" className="cursor-pointer list-none px-1">⋯</summary>
+        <div className="absolute right-0 top-full z-10 w-48 bg-card p-2 shadow-md">
+          <label className="flex items-center gap-2">Page size
+            <select aria-label="Browser page size" title={human ? "Change the page layout" : "Take control to change page size"} disabled={!human || !ready} value={pageSize} className="min-w-0 flex-1 bg-band p-1" onChange={event => {
+              const size = event.target.value === "pane" && view.current ? [Math.max(320, Math.min(3840, Math.round(view.current.clientWidth))), Math.max(200, Math.min(2160, Math.round(view.current.clientHeight)))] : event.target.value.split("x").map(Number);
+              send({ action: "resize", width: size[0], height: size[1] });
+            }}>
+              {!pageSizes.some(([width, height]) => `${width}x${height}` === pageSize) && <option value={pageSize}>{info?.width} × {info?.height}</option>}
+              {pageSizes.map(([width, height]) => <option key={width} value={`${width}x${height}`}>{width} × {height}</option>)}
+              <option value="pane">Match pane</option>
+            </select>
+          </label>
+        </div>
+      </details>
       <input ref={address} aria-label="Browser address" placeholder="Enter a URL" disabled={!human} value={url} onChange={event => setUrl(event.target.value)} className="min-w-0 flex-1 bg-band px-2 py-1 outline-none disabled:opacity-50" />
       <button disabled={!human} className="px-2 disabled:opacity-30">Go</button>
       {(info?.tabs?.length ?? 0) > 1 && <button type="button" aria-label="Close browser tab" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "closeTab", target: info!.target })}>×</button>}
     </form>
     {error && <p role="alert" className="px-2 py-1 text-[12px] text-faint">{error}</p>}
-    <div data-browser-scroll role="region" aria-label="Browser view" tabIndex={0} className="min-h-0 flex-1 overflow-auto bg-band">
-      <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative outline-none" style={{ width: zoom === "fit" ? "100%" : 1280 * Number(zoom), aspectRatio: "1280 / 800" }}
+    <div ref={view} data-browser-scroll role="region" aria-label="Browser view" tabIndex={0} className="min-h-0 flex-1 overflow-auto bg-band">
+      <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative outline-none" style={{ width: zoom === "fit" ? "100%" : dimensions.width * Number(zoom), aspectRatio: `${dimensions.width} / ${dimensions.height}` }}
         onBlur={release}
         onKeyDown={event => {
           if (!human) return;
@@ -195,12 +215,12 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           if (!human) return;
           event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId);
           const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerDown", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+          send({ action: "pointerDown", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
         }}
         onPointerUp={event => {
           if (!human) return;
           const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerUp", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+          send({ action: "pointerUp", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         }}
         onPointerCancel={release} onLostPointerCapture={release}
@@ -208,12 +228,12 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           if (!human || Date.now() - lastMove.current < 16) return;
           lastMove.current = Date.now();
           const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerMove", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, buttons: event.buttons, modifiers: modifiers(event) });
+          send({ action: "pointerMove", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, buttons: event.buttons, modifiers: modifiers(event) });
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {image ? <img key={image.url} src={image.url} alt="Shared browser screen" onLoad={() => { if (image.socket !== stream.current) return; displayed.current = image.context; setLoadedContext(image.context); if (image.socket.readyState === WebSocket.OPEN) image.socket.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
-        {cursor?.click && !human && <ClickIndicator key={cursor.click.sequence} click={cursor.click} />}
-        {cursor && !human && <div data-agent-cursor aria-hidden="true" className="pointer-events-none absolute" style={{ left: `${cursor.x / 1280 * 100}%`, top: `${cursor.y / 800 * 100}%` }}>
+        {cursor?.click && !human && <ClickIndicator key={cursor.click.sequence} click={cursor.click} viewport={dimensions} />}
+        {cursor && !human && <div data-agent-cursor aria-hidden="true" className="pointer-events-none absolute" style={{ left: `${cursor.x / dimensions.width * 100}%`, top: `${cursor.y / dimensions.height * 100}%` }}>
           <svg width="18" height="24" viewBox="0 0 18 24" className="relative -left-px -top-px" fill="black" stroke="white" strokeWidth="1.5"><path d="M1 1v19l5-5 4 8 3-2-4-8h7Z" /></svg>
         </div>}
       </div>

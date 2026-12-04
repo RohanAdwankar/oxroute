@@ -37,12 +37,20 @@ struct Info {
     agent_id: String,
     human: bool,
 }
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
+struct Viewport { width: u32, height: u32, #[serde(default)] generation: u64 }
+impl Default for Viewport {
+    fn default() -> Self { Self { width: WIDTH, height: HEIGHT, generation: 0 } }
+}
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
+    #[serde(default)]
+    viewport: Viewport,
     info: Info,
     controller: String,
 }
 struct Live {
+    viewport: Viewport,
     _child: Child,
     socket: Socket,
     browser_socket: Option<Socket>,
@@ -191,7 +199,7 @@ impl Session {
     async fn live(&mut self, profile: PathBuf) -> Result<&mut Live> {
         ensure!(!self.closed, "Browser session ended");
         if self.live.is_none() {
-            self.live = Some(Live::launch(profile).await?);
+            self.live = Some(Live::launch(profile, self.record.viewport).await?);
         }
         Ok(self.live.as_mut().unwrap())
     }
@@ -208,7 +216,7 @@ impl Live {
             let _ = self._child.kill().await;
         }
     }
-    async fn launch(profile: PathBuf) -> Result<Self> {
+    async fn launch(profile: PathBuf, viewport: Viewport) -> Result<Self> {
         tokio::fs::create_dir_all(&profile).await?;
         let port_file = profile.join("DevToolsActivePort");
         if port_file.exists() {
@@ -252,6 +260,7 @@ impl Live {
         )
         .await?;
         let mut live = Self {
+            viewport,
             _child: child,
             socket,
             browser_socket: None,
@@ -262,7 +271,7 @@ impl Live {
         };
         live.call(
             "Emulation.setDeviceMetricsOverride",
-            json!({"width":WIDTH,"height":HEIGHT,"deviceScaleFactor":1,"mobile":false}),
+            json!({"width":viewport.width,"height":viewport.height,"deviceScaleFactor":1,"mobile":false}),
         )
         .await?;
         live.call("Page.enable", json!({})).await?;
@@ -360,7 +369,7 @@ impl Live {
         self.target = target.into();
         self.call(
             "Emulation.setDeviceMetricsOverride",
-            json!({"width":WIDTH,"height":HEIGHT,"deviceScaleFactor":1,"mobile":false}),
+            json!({"width":self.viewport.width,"height":self.viewport.height,"deviceScaleFactor":1,"mobile":false}),
         )
         .await?;
         Ok(())
@@ -379,7 +388,7 @@ impl Live {
                 self.select(target).await?;
             }
         }
-        Ok(json!({"target":self.target,"tabs":tabs}))
+        Ok(json!({"target":self.target,"tabs":tabs,"width":self.viewport.width,"height":self.viewport.height}))
     }
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
         cdp(&mut self.socket, &mut self.sequence, method, params).await
@@ -446,6 +455,7 @@ async fn info(State(state): BrowserState, Path(id): Path<String>) -> Result<Json
     info.as_object_mut()
         .unwrap()
         .extend(metadata.as_object().unwrap().clone());
+    info["context"] = serde_json::to_value(session.context(state.profile(&id)).await?)?;
     Ok(Json(info))
 }
 async fn create(
@@ -475,6 +485,7 @@ async fn create(
     };
     let mut session = Session {
         record: Record {
+            viewport: Viewport::default(),
             info: info.clone(),
             controller: new_id("control"),
         },
@@ -557,6 +568,7 @@ async fn close(
 struct PageContext {
     target: String,
     document: String,
+    viewport: Viewport,
     url: String,
     control: String,
 }
@@ -568,7 +580,7 @@ impl Session {
         let control = self.control_generation.clone();
         let live = self.live(profile).await?;
         let tree = live.call("Page.getFrameTree", json!({})).await?;
-        Ok(PageContext { target: live.target.clone(), document: tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned(), url: frame_url(&tree["frameTree"]["frame"]), control })
+        Ok(PageContext { target: live.target.clone(), viewport: live.viewport, document: tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned(), url: frame_url(&tree["frameTree"]["frame"]), control })
     }
     async fn release_inputs(&mut self, owner: Option<&str>) -> Result<()> {
         let owners: Vec<_> = self.held.keys().filter(|key| owner.is_none_or(|owner| *key == owner)).cloned().collect();
@@ -612,7 +624,7 @@ async fn apply_input(session: &mut Session, profile: PathBuf, owner: &str, input
         Input::PointerDown { x, y, button, .. } => Some(json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":1})),
         _ => None,
     };
-    let navigation = matches!(&input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload);
+    let navigation = matches!(&input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload | Input::Resize { .. });
     if navigation { session.release_inputs(None).await?; session.pointer.send_replace(None); }
     let remove = match &input {
         Input::KeyUp { code, .. } => Some(("code", code.clone())),
@@ -623,7 +635,9 @@ async fn apply_input(session: &mut Session, profile: PathBuf, owner: &str, input
         Input::PointerDown { x, y, .. } | Input::PointerUp { x, y, .. } | Input::PointerMove { x, y, .. } | Input::Scroll { x, y, .. } => Some((*x, *y)),
         _ => None,
     };
-    perform(session.live(profile).await?, input).await?;
+    let live = session.live(profile).await?;
+    perform(live, input).await?;
+    session.record.viewport = live.viewport;
     if let Some((x, y)) = pointer_position {
         for event in session.held.values_mut().flatten().filter(|event| event["type"] == "mouseReleased") {
             event["x"] = json!(x); event["y"] = json!(y);
@@ -667,6 +681,7 @@ async fn screencast(
     let mut document = String::new();
     let mut page_url = String::new();
     let mut control_generation = String::new();
+    let mut viewport = Viewport::default();
     let mut pointer = session.lock().await.pointer.subscribe();
     pointer.mark_changed();
     let mut socket: Option<Socket> = None;
@@ -690,23 +705,23 @@ async fn screencast(
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(json!({"cursor":current}).to_string().into()))).await??;
             }
             _ = refresh.tick() => {
-                let (info, port, selected, control) = {
+                let (info, port, selected, control, dimensions) = {
                     let mut session = session.lock().await;
                     ensure!(!session.closed, "Browser session ended");
                     let mut info = serde_json::to_value(&session.record.info)?;
                     let live = session.live(state.profile(&id)).await?;
                     info.as_object_mut().unwrap().extend(live.metadata().await?.as_object().unwrap().clone());
-                    let (port, selected) = (live.port, live.target.clone());
+                    let (port, selected, dimensions) = (live.port, live.target.clone(), live.viewport);
                     info["context"] = serde_json::to_value(session.context(state.profile(&id)).await?)?;
                     let control = session.control_generation.clone();
-                    (info, port, selected, control)
+                    (info, port, selected, control, dimensions)
                 };
                 let next = json!({"info":info}).to_string();
                 if next != metadata {
                     tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(next.clone().into()))).await??;
                     metadata = next;
                 }
-                if selected != target || control != control_generation {
+                if selected != target || control != control_generation || viewport != dimensions {
                     let tabs: Vec<Value> = reqwest::Client::new()
                         .get(format!("http://127.0.0.1:{port}/json/list"))
                         .timeout(Duration::from_secs(5)).send().await?.json().await?;
@@ -716,9 +731,10 @@ async fn screencast(
                     let tree = cdp(&mut next, &mut sequence, "Page.getFrameTree", json!({})).await?;
                     document = tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
                     page_url = frame_url(&tree["frameTree"]["frame"]);
+                    viewport = dimensions;
                     // Background tabs can stop painting; stream the selected tab in front.
                     send_cdp(&mut next, &mut sequence, "Page.bringToFront", json!({})).await?;
-                    send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":WIDTH,"maxHeight":HEIGHT,"everyNthFrame":1})).await?;
+                    send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":viewport.width,"maxHeight":viewport.height,"everyNthFrame":1})).await?;
                     socket = Some(next);
                     target = selected;
                     control_generation = control;
@@ -743,7 +759,11 @@ async fn screencast(
                                 }
                                 ViewerInput::Input { id: receipt, context, input } => {
                                     ensure!(authenticated, "Browser owner authorization required");
+                                    let resized = matches!(&input, Input::Resize { .. });
                                     let result = viewer_input(&mut session, state.profile(&id), owner, context, input).await;
+                                    let save = resized && result.is_ok();
+                                    drop(session);
+                                    if save { state.save().await?; }
                                     Ok(json!({"receipt":{"id":receipt,"error":result.err().map(|error|error.to_string())}}))
                                 }
                                 ViewerInput::Release => {
@@ -785,7 +805,7 @@ async fn screencast(
         }
         if !pending {
             if let Some((image, document, url, control)) = latest.take() {
-                let context = PageContext { target: target.clone(), document, url, control };
+                let context = PageContext { target: target.clone(), document, url, control, viewport };
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(json!({"frame":context}).to_string().into()))).await??;
                 let bytes = base64::engine::general_purpose::STANDARD.decode(image)?;
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Binary(bytes.into()))).await??;
@@ -833,8 +853,9 @@ async fn snapshot(
         )
         .await?;
     let tree = live.call("Accessibility.getFullAXTree", json!({})).await?;
+    let dimensions = live.viewport;
     Ok(Json(
-        json!({"browser":session.record.info,"page":page["result"]["value"],"nodes":tree["nodes"],"width":WIDTH,"height":HEIGHT}),
+        json!({"browser":session.record.info,"page":page["result"]["value"],"nodes":tree["nodes"],"width":dimensions.width,"height":dimensions.height}),
     ))
 }
 async fn isolation(
@@ -859,6 +880,7 @@ struct Action {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Input {
+    Resize { width: u32, height: u32 },
     KeyDown { key: String, code: String, #[serde(default)] text: String, #[serde(default)] modifiers: u8, #[serde(default)] repeat: bool },
     KeyUp { key: String, code: String, #[serde(default)] modifiers: u8 },
     PointerDown { x: f64, y: f64, button: String, buttons: u8, #[serde(default)] modifiers: u8, #[serde(rename="clickCount", default="single_click")] click_count: u8 },
@@ -930,8 +952,9 @@ async fn action(
             if body.credentials.controller.is_empty() => Some((*x, *y, matches!(&body.input, Input::Click { .. }))),
         _ => None,
     };
-    let clear_pointer = matches!(&body.input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload);
+    let clear_pointer = matches!(&body.input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload | Input::Resize { .. });
     if clear_pointer { session.release_inputs(None).await?; }
+    let resized = matches!(&body.input, Input::Resize { .. });
     let owner = if body.credentials.controller.is_empty() { "agent" } else { "http" };
     apply_input(&mut session, state.profile(&id), owner, body.input).await?;
     if let Some((x, y, click)) = pointer {
@@ -946,6 +969,8 @@ async fn action(
     } else if clear_pointer {
         session.pointer.send_replace(None);
     }
+    drop(session);
+    if resized { state.save().await?; }
     Ok(Json(json!({"ok":true})))
 }
 fn key_code(key: &str) -> u32 {
@@ -962,6 +987,11 @@ fn key_code(key: &str) -> u32 {
 fn single_click() -> u8 { 1 }
 async fn perform(live: &mut Live, input: Input) -> Result<()> {
     match input {
+        Input::Resize { width, height } => {
+            ensure!((320..=3840).contains(&width) && (200..=2160).contains(&height), "Choose a page size between 320 × 200 and 3840 × 2160");
+            live.call("Emulation.setDeviceMetricsOverride", json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false})).await?;
+            live.viewport = Viewport { width, height, generation: live.viewport.generation.wrapping_add(1) };
+        }
         Input::KeyDown { key, code, text, modifiers, repeat } => {
             live.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":key,"code":code,"text":text,"modifiers":modifiers,"autoRepeat":repeat,"windowsVirtualKeyCode":key_code(&key)})).await?;
         }
