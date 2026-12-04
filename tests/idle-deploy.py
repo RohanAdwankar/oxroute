@@ -69,6 +69,7 @@ class DeploymentRecovery(unittest.TestCase):
                 ]:
                     script = script.replace(before, after)
                 (root / "script").write_text(script)
+                shutil.copy2(SCRIPT.parent / "web-only.sh", root / "web-only.sh")
                 mocks = {
                     "git": 'case "$*" in *rev-parse*) echo fixture;; esac',
                     "systemctl": '''
@@ -96,7 +97,7 @@ esac
                     path.write_text("#!/usr/bin/env bash\nset -e\n" + body + "\n")
                     path.chmod(0o755)
                 env = dict(os.environ, PATH=str(commands) + ":" + os.environ["PATH"],
-                           OXROUTE_DEPLOY_STATE=str(state), FIXTURE_ROOT=str(root),
+                           OXROUTE_DEPLOY_STATE=str(state), FIXTURE_ROOT=str(root), HOME=str(root),
                            FAIL_RESTART=str(int(fail_restart)))
                 result = subprocess.run(["bash", str(root / "script")], env=env,
                                         capture_output=True, text=True)

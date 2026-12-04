@@ -1,0 +1,73 @@
+"""Verify UI activation and recovery preserve backend process ownership."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "deploy/web-only.sh"
+
+
+class FrontendActivation(unittest.TestCase):
+    def test_activation_boundaries(self):
+        for scenario in ("success", "backend-change", "frontend-failure"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                state = root / ".local/state/oxroute"
+                share = root / ".local/share/oxroute"
+                release = root / "release"
+                commands = root / "commands"
+                for path in (state, share, release / "bin", release / "web/.next", release / "math", root / ".local/bin", commands, root / "previous/.next"):
+                    path.mkdir(parents=True, exist_ok=True)
+                for name in ("oxrouted", "oxroute-agent", "oxroute"):
+                    (release / "bin" / name).write_text("retained binary")
+                    (root / ".local/bin" / name).write_text("retained binary")
+                if scenario == "backend-change":
+                    (release / "bin/oxrouted").write_text("changed binary")
+                (release / "math/render.mjs").write_text("retained renderer")
+                (share / "math").symlink_to(release / "math", target_is_directory=True)
+                (release / "web/.next/BUILD_ID").write_text("candidate")
+                (root / "previous/.next/BUILD_ID").write_text("previous")
+                (share / "web").symlink_to(root / "previous", target_is_directory=True)
+                subprocess.run(["git", "init", "-q", str(root)], check=True)
+                (root / "source").write_text("reviewed frontend")
+                subprocess.run(["git", "-C", str(root), "add", "source"], check=True)
+                subprocess.run(["git", "-C", str(root), "-c", "user.name=Fixture role", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Prepare frontend fixture"], check=True)
+                commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
+                (release / "web/REVISION").write_text(commit)
+                request = {"release": str(release), "version": "candidate", "prepared": True, "sealed": True, "checksPassed": True, "activationReady": True}
+                request.update(repository=str(root), commit=commit, agentId="fixture-owner", tasks=[{"id": "finished-outcome", "text": "Finish outcome"}], resumeTasks=[{"id": "retained-follow-up", "text": "Continue outcome"}], workstreams=[{"agentId": "fixture-owner", "brief": {"outcome": "Retained outcome"}}])
+                for name, field in (("oxrouted", "binarySha256"), ("oxroute-agent", "agentBinarySha256"), ("oxroute", "tuiBinarySha256")):
+                    request[field] = hashlib.sha256((release / "bin" / name).read_bytes()).hexdigest()
+                (state / "pending-deployment.json").write_text(json.dumps(request))
+                scripts = {
+                    "systemctl": '#!/bin/bash\nif [[ "$*" == *show* ]]; then printf "MainPID=101\\nMainPID=202\\n"; else echo "$*" >> "$HOME/events"; fi\n',
+                    "curl": '#!/bin/bash\nif [[ "$*" == *-X* ]]; then echo "$*" >> "$HOME/handoffs"; fi\nif [[ "$*" == *api/version* ]]; then version=$(cat "$HOME/.local/share/oxroute/web/.next/BUILD_ID"); if [[ "$SCENARIO" == frontend-failure && "$version" == candidate ]]; then version=wrong; fi; printf \'{"version":"%s"}\\n\' "$version"; else echo \'{"healthy":true}\'; fi\n',
+                }
+                for name, content in scripts.items():
+                    path = commands / name
+                    path.write_text(content)
+                    path.chmod(0o755)
+                result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario}, capture_output=True, text=True)
+                self.assertEqual(result.returncode, {"success": 0, "backend-change": 75, "frontend-failure": 1}[scenario], result.stderr)
+                active = (share / "web").resolve()
+                self.assertEqual(active, release / "web" if scenario == "success" else root / "previous")
+                events = (root / "events").read_text().splitlines() if (root / "events").exists() else []
+                self.assertEqual(events, ["--user restart oxroute-web.service"] * {"success": 1, "backend-change": 0, "frontend-failure": 2}[scenario])
+                self.assertEqual((state / "pending-deployment.json").exists(), scenario == "backend-change")
+                if scenario == "success":
+                    saved = json.loads((state / "deployed.json").read_text())
+                    self.assertEqual(saved["activation"], "frontend")
+                    handoffs = (root / "handoffs").read_text()
+                    for value in ("finished-outcome", '"status":"done"', "retained-follow-up", '"status":"incomplete"', "Retained outcome"):
+                        self.assertIn(value, handoffs)
+                if scenario == "frontend-failure":
+                    self.assertTrue((state / "failed-frontend-deployment.json").exists())
+                if scenario == "success":
+                    self.assertEqual(saved["retainedBackendProcesses"], "MainPID=101\nMainPID=202")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -6,6 +6,9 @@ state=${OXROUTE_DEPLOY_STATE:-$HOME/.local/state/oxroute}
 api=${OXROUTE_API:-http://127.0.0.1:8787}
 request=$state/pending-deployment.json
 test -f "$request" || exit 0
+# UI-only releases can proceed while daemon-owned turns remain active.
+web_deploy=$(dirname "${BASH_SOURCE[0]}")/web-only.sh
+if "$web_deploy"; then exit 0; else result=$?; test "$result" = 75 || exit "$result"; fi
 exec 9>"$state/deploy.lock"
 flock -n 9 || exit 0
 jq -e 'all((.tasks[]?, .resumeTasks[]?); type == "object" and (.id | type == "string" and length > 0) and (.text | type == "string" and length > 0))' "$request" >/dev/null
