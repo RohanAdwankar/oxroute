@@ -69,7 +69,7 @@ proxy.on('upgrade', (req, socket, head) => {
 const base = `http://127.0.0.1:${await listen(proxy)}`;
 const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a>`);
+  res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222;min-height:1600px}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a><p id="scroll-status">Scroll: 0</p><script>addEventListener("scroll",()=>document.querySelector("#scroll-status").textContent="Scroll: "+Math.round(scrollY))</script>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -165,8 +165,36 @@ try {
   await page.keyboard.type('Human edit');
   await until(async () => (await text()).includes('Human edit'));
   assert.ok(!(await text()).includes('blocked agent'));
+  // View magnification keeps remote coordinates stable while the pane is panned.
+  const viewZoom = pane.getByLabel('Browser view zoom', { exact: true });
+  const scroller = pane.locator('[data-browser-scroll]');
+  await page.setViewportSize({ width: 640, height: 960 });
+  const fitWidth = (await screen.boundingBox()).width;
+  await viewZoom.selectOption('1');
+  await until(async () => (await screen.boundingBox()).width > fitWidth * 2);
+  await scroller.evaluate(node => { node.scrollLeft = 100; node.scrollTop = 100; });
+  const enlarged = await screen.boundingBox();
+  await page.mouse.click(enlarged.x + 160 * enlarged.width / 1280, enlarged.y + 255 * enlarged.height / 800);
+  await page.keyboard.press('Control+a'); await page.keyboard.type('Zoom edit');
+  await until(async () => (await text()).includes('Zoom edit'));
+  await page.keyboard.press('Control+a'); await page.keyboard.type('Human edit');
+  const pan = await scroller.evaluate(node => ({ left: node.scrollLeft, top: node.scrollTop }));
+  await page.mouse.wheel(0, 160);
+  await until(async () => (await text()).includes('Scroll: 160'));
+  assert.deepEqual(await scroller.evaluate(node => ({ left: node.scrollLeft, top: node.scrollTop })), pan, 'Remote scrolling must not also pan the zoomed view');
+  await page.mouse.wheel(0, -160);
+  await until(async () => (await text()).includes('Scroll: 0'));
+  if (process.env.SCREENSHOT_DIR) { await mkdir(process.env.SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'zoom-narrow-panned.png') }); }
   await page.reload();
   await pane.getByText('You have control', { exact: true }).waitFor();
+  await until(async () => (await viewZoom.inputValue()) === '1');
+  assert.ok((await screen.boundingBox()).width > fitWidth * 2, 'View zoom survives reload');
+  await viewZoom.selectOption('2');
+  assert.ok((await screen.boundingBox()).width > fitWidth * 4, '200% magnification is available');
+  if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'zoom-narrow-200.png') });
+  await viewZoom.selectOption('fit');
+  await until(async () => Math.abs((await screen.boundingBox()).width - fitWidth) < 2);
+  await page.setViewportSize({ width: 1440, height: 960 });
   assert.ok((await text()).includes('Human edit'), 'Reloading Oxroute preserves the remote page state and human control');
   if (process.env.SCREENSHOT) { await pane.getByAltText('Shared browser screen').waitFor(); await pause(700); await page.screenshot({ path: process.env.SCREENSHOT }); }
   if (process.env.SCREENSHOT_DIR) {
@@ -176,6 +204,11 @@ try {
       await page.evaluate(zoom => { document.body.style.zoom = String(zoom); }, zoom);
       await pause(250);
       assert.ok(await pane.getByRole('button', { name: 'Resume agent', exact: true }).isVisible());
+      const bounds = await pane.boundingBox();
+      for (const control of [pane.getByRole('button', { name: 'Resume agent', exact: true }), pane.getByRole('button', { name: 'End browser', exact: true }), viewZoom]) {
+        const box = await control.boundingBox();
+        assert.ok(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1, 'Browser controls remain inside narrow and magnified panes');
+      }
       await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'browser-' + width + '-' + zoom + '.png') });
     }
     await page.evaluate(() => { document.body.style.zoom = ''; });

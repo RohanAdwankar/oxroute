@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface BrowserInfo { id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
+const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
+type ViewZoom = typeof zoomLevels[number];
 export async function browserApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/browsers${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
   if (!response.ok) throw new Error((await response.json()).error ?? "Browser request failed");
@@ -15,6 +17,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [zoom, setZoom] = useState<ViewZoom>("fit");
   const controller = useRef("");
   const stream = useRef<WebSocket | null>(null);
   const address = useRef<HTMLInputElement>(null);
@@ -61,7 +64,12 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       current.onerror = () => current.close();
     };
     void browserApi<{ controller: string }>(`/${id}/claim`, {}, "POST", abort.signal).then(result => {
-      if (active) { controller.current = result.controller; connect(); }
+      if (active) {
+        let saved: string | null = null;
+        try { saved = localStorage.getItem(`oxroute.browser.${id}.zoom`); } catch { /* Storage is optional for view preferences. */ }
+        setZoom(zoomLevels.find(value => value === saved) ?? "fit");
+        controller.current = result.controller; connect();
+      }
     }).catch(error => { if (active) setError(String(error)); });
     return () => {
       active = false; clearTimeout(timer); abort.abort(); socket?.close();
@@ -75,6 +83,22 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       await browserApi(`/${id}/action`, { controller: controller.current, ...input });
     }).catch(error => setError(String(error)));
   }, [id]);
+  useEffect(() => {
+    const screen = viewport.current;
+    if (!screen) return;
+    const wheel = (event: WheelEvent) => {
+      if (!human) return;
+      event.preventDefault(); event.stopPropagation();
+      const box = screen.getBoundingClientRect();
+      send({ action: "scroll", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
+    };
+    screen.addEventListener("wheel", wheel, { passive: false });
+    return () => screen.removeEventListener("wheel", wheel);
+  }, [human, send]);
+  const changeZoom = (value: ViewZoom) => {
+    setZoom(value);
+    try { localStorage.setItem(`oxroute.browser.${id}.zoom`, value); } catch { /* Keep the current view usable without storage. */ }
+  };
   const toggle = async () => {
     setBusy(true);
     try {
@@ -97,13 +121,16 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       <button type="button" aria-label="Browser forward" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "forward" })}>→</button>
       <button type="button" aria-label="Browser reload" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "reload" })}>↻</button>
       <button type="button" aria-label="New browser tab" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "newTab" })}>+</button>
+      <select aria-label="Browser view zoom" title="View zoom; use scrollbars to pan" value={zoom} onChange={event => changeZoom(event.target.value as ViewZoom)} className="min-w-0 shrink-0 cursor-pointer bg-band px-1 py-1 text-inherit">
+        {zoomLevels.map(value => <option key={value} value={value}>{value === "fit" ? "Fit" : `${Number(value) * 100}%`}</option>)}
+      </select>
       <input ref={address} aria-label="Browser address" placeholder="Enter a URL" disabled={!human} value={url} onChange={event => setUrl(event.target.value)} className="min-w-0 flex-1 bg-band px-2 py-1 outline-none disabled:opacity-50" />
       <button disabled={!human} className="px-2 disabled:opacity-30">Go</button>
       {(info?.tabs?.length ?? 0) > 1 && <button type="button" aria-label="Close browser tab" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "closeTab", target: info!.target })}>×</button>}
     </form>
     {error && <p role="alert" className="px-2 py-1 text-[12px] text-faint">{error}</p>}
-    <div className="min-h-0 flex-1 overflow-auto bg-band">
-      <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative w-full outline-none" style={{ aspectRatio: "1280 / 800" }}
+    <div data-browser-scroll role="region" aria-label="Browser view" tabIndex={0} className="min-h-0 flex-1 overflow-auto bg-band">
+      <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative outline-none" style={{ width: zoom === "fit" ? "100%" : 1280 * Number(zoom), aspectRatio: "1280 / 800" }}
         onKeyDown={event => {
           if (!human) return;
           event.stopPropagation(); event.preventDefault();
@@ -122,11 +149,6 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           lastMove.current = Date.now();
           const box = event.currentTarget.getBoundingClientRect();
           send({ action: "move", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height });
-        }} onWheel={event => {
-          if (!human) return;
-          event.stopPropagation();
-          const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "scroll", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {image ? <img src={image} alt="Shared browser screen" onLoad={() => { if (stream.current?.readyState === WebSocket.OPEN) stream.current.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
