@@ -27,8 +27,8 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       const [{ Terminal }, { FitAddon }] = await Promise.all([import("@xterm/xterm"), import("@xterm/addon-fit")]);
       if (!live || !host.current) return;
       const style = getComputedStyle(host.current);
-      const terminal = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "monospace", theme: { background: style.backgroundColor, foreground: style.color }, scrollback: 1000 });
-      const history = new Terminal({ fontSize: 13, fontFamily: "monospace", convertEol: true, scrollback: 1000 });
+      const terminal = new Terminal({ cursorBlink: true, fontSize: 13, fontFamily: "monospace", minimumContrastRatio: 4.5, theme: { background: style.backgroundColor, foreground: style.color }, scrollback: 1000 });
+      const history = new Terminal({ fontSize: 13, fontFamily: "monospace", minimumContrastRatio: 4.5, convertEol: true, scrollback: 1000 });
       const liveElement = document.createElement("div"), historyElement = document.createElement("div");
       liveElement.className = "h-full";
       historyElement.className = "absolute inset-1";
