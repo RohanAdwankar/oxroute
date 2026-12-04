@@ -250,6 +250,7 @@ async fn serve() -> Result<()> {
         .route("/api/routing-recommendations/{id}", post(routing_recommendation))
         .route("/api/focus", get(focus_queue))
         .route("/api/development-profile", get(development_profile))
+        .route("/api/development-profile/traces", post(record_development_trace))
         .route("/api/focus/agent", post(open_focus))
         .route("/api/focus/batches", post(focus_batch))
         .route("/api/focus/messages", post(focus_message))
@@ -420,6 +421,15 @@ struct TimelineQuery {
 
 #[derive(Deserialize)]
 struct ProfileQuery { since: Option<f64> }
+
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct DevelopmentTraceBody { agent_id:String, trace:oxroute_core::store::DevelopmentTrace, expected_revision:Option<i64> }
+
+async fn record_development_trace(State(hub):Hubs,Json(body):Json<DevelopmentTraceBody>)->Result<Json<serde_json::Value>,Failed>{
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    Ok(Json(hub.store.record_development_trace(&body.agent_id,&body.trace,body.expected_revision,now)?))
+}
 
 async fn development_profile(State(hub): Hubs, Query(query): Query<ProfileQuery>) -> Result<Json<serde_json::Value>, Failed> {
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();

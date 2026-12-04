@@ -186,6 +186,9 @@ impl Hub {
     }
 
     pub(super) fn finish_focus_turn(&self, agent: &str, turn: &Live, outcome: &str) -> Result<()> {
+        if let Err(error)=self.store.finish_development_turn(&turn.artifact_dir.to_string_lossy(),outcome,now()) {
+            tracing::warn!(%error,"could not record development turn finish");
+        }
         self.store.finish_focus_turn(agent, &turn.artifact_dir.to_string_lossy(), outcome, now(), true)?;
         if self.focus_agent_id()?.as_deref() != Some(agent) || outcome == "completed" {
             self.focus_changed.notify_one();

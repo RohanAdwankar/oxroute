@@ -2481,6 +2481,10 @@ impl Hub {
             artifact_dir,
             target: target.clone(),
         })?;
+        let profile_trigger=match origin {TurnOrigin::User=>"user",TurnOrigin::Automatic=>"automatic",TurnOrigin::Event=>"event",TurnOrigin::Coordination=>"coordination",TurnOrigin::Unattributed=>"unattributed"};
+        if let Err(error)=self.store.begin_development_turn(&agent.id,&turn.artifact_dir.to_string_lossy(),profile_trigger,now()) {
+            tracing::warn!(%error,"could not record development turn start");
+        }
         self.live.lock().await.insert(agent.id.clone(), turn.clone());
         drop(follow_ups);
         self.store.set_agent_status(&agent.id, AgentStatus::Working, now())?;

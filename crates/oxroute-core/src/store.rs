@@ -20,6 +20,7 @@ use crate::tags::Board;
 
 mod focus;
 mod profiler;
+pub use profiler::{DevelopmentTrace,TraceContributor,TraceMilestone,TraceWait};
 mod dm_inbox;
 mod inbox_display;
 mod inbox_arrivals;
@@ -44,7 +45,7 @@ pub use focus::{FocusEventBatch, FocusTurnEvent, FocusInboxItem, FocusInboxUpdat
 #[derive(Debug, Clone)]
 pub struct FocusMessage {pub id:String,pub sender:String,pub target:String,pub text:String,pub urgent:bool}
 
-const SCHEMA: &str = r#"
+const SCHEMA: &str = concat!(include_str!("store/development-profile.sql"),r#"
 CREATE TABLE IF NOT EXISTS task_priorities (
  task_id TEXT PRIMARY KEY, basis TEXT NOT NULL, details TEXT NOT NULL
 );
@@ -269,7 +270,7 @@ CREATE TABLE IF NOT EXISTS boards (
     spec       TEXT NOT NULL,
     created_at REAL NOT NULL
 );
-"#;
+"#);
 
 pub struct Store {
     conn: Mutex<Connection>,
