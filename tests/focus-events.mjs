@@ -5,6 +5,7 @@ import {mkdtemp,mkdir,writeFile,rm,readFile} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {resolve,join} from 'node:path';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 const {WebSocketServer}=createRequire(import.meta.url)('next/dist/compiled/ws');
 assert.ok(process.env.TEST_DAEMON);
 await mkdir(resolve('.tmp'),{recursive:true});const root=await mkdtemp(resolve('.tmp/focus-events-'));
@@ -153,7 +154,12 @@ try{
  for(const name of ['FOCUS_INBOX_WRITE_GUIDANCE','BEHAVIOR_MAINTENANCE_GUIDANCE','ARTIFACT_CONTEXT_GUIDANCE','INTERFACE_GUIDANCE','PUBLICATION_EVIDENCE_GUIDANCE','OUTCOME_VALIDATION_GUIDANCE','OUTCOME_OWNERSHIP_GUIDANCE']){
   const line=source.split('\n').find(line=>line.startsWith(`const ${name}:`));const instruction=JSON.parse(line.slice(line.indexOf('=')+1).trim().slice(0,-1));
   if(name==='INTERFACE_GUIDANCE')assert.ok((await readFile(new URL('../AGENTS.md',import.meta.url),'utf8')).includes(instruction.trim()),'Runtime interface guidance matches the maintained repository instructions');
-  for(const [scope,turn] of [['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]])assert.ok(turn.input.some(input=>input.text?.includes(instruction)),`${scope} turns retain canonical ${name}`);
+  const scopes=[['automatic',focusTurns()[0]],['event',focusTurns()[1]],['direct',directTurn]];
+  for(const [scope,turn] of scopes)assert.ok(turn.input.some(input=>input.text?.includes(instruction)),`${scope} turns retain canonical ${name}`);
+  if(name==='BEHAVIOR_MAINTENANCE_GUIDANCE'&&process.env.GUIDANCE_EVIDENCE){
+   const evidence={guidance:name,bytes:Buffer.byteLength(instruction),sha256:createHash('sha256').update(instruction).digest('hex'),scopes:scopes.map(([scope,turn])=>({scope,included:turn.input.some(input=>input.text?.includes(instruction))}))};
+   await writeFile(process.env.GUIDANCE_EVIDENCE,JSON.stringify(evidence,null,2));
+  }
  }
  const responseLine=source.split('\n').find(line=>line.startsWith('const CONSENT_RESPONSE_GUIDANCE:'));
  const responsePolicy=JSON.parse(responseLine.slice(responseLine.indexOf('=')+1).trim().slice(0,-1));
