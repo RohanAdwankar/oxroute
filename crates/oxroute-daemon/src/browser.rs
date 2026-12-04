@@ -679,6 +679,7 @@ async fn screencast(
 ) -> Result<()> {
     let mut authenticated = false;
     let mut document = String::new();
+    let mut root_frame = String::new();
     let mut page_url = String::new();
     let mut control_generation = String::new();
     let mut viewport = Viewport::default();
@@ -729,6 +730,7 @@ async fn screencast(
                     let (mut next, _) = connect_async(tab["webSocketDebuggerUrl"].as_str().context("Missing tab socket")?).await?;
                     cdp(&mut next, &mut sequence, "Page.enable", json!({})).await?;
                     let tree = cdp(&mut next, &mut sequence, "Page.getFrameTree", json!({})).await?;
+                    root_frame = tree["frameTree"]["frame"]["id"].as_str().context("Missing root frame")?.to_owned();
                     document = tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
                     page_url = frame_url(&tree["frameTree"]["frame"]);
                     viewport = dimensions;
@@ -787,13 +789,17 @@ async fn screencast(
                 let event: Value = serde_json::from_str(message.to_text()?)?;
                 ensure!(event.get("error").is_none(), "Browser stream: {}", event["error"]);
                 if event["method"] == "Page.frameNavigated" && event["params"]["frame"].get("parentId").is_none() {
+                    root_frame = event["params"]["frame"]["id"].as_str().context("Missing root frame")?.to_owned();
                     document = event["params"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
                     page_url = frame_url(&event["params"]["frame"]);
                     session.lock().await.release_inputs(None).await?;
                 }
-                if event["method"] == "Page.navigatedWithinDocument" {
+                if event["method"] == "Page.navigatedWithinDocument" && event["params"]["frameId"] == root_frame {
                     page_url = event["params"]["url"].as_str().context("Missing page URL")?.to_owned();
                     session.lock().await.release_inputs(None).await?;
+                    latest = None;
+                    send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.stopScreencast", json!({})).await?;
+                    send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":viewport.width,"maxHeight":viewport.height,"everyNthFrame":1})).await?;
                 }
                 if event["method"] != "Page.screencastFrame" { continue; }
                 let frame = event["params"]["sessionId"].as_i64().context("Missing frame receipt")?;
