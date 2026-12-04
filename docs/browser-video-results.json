@@ -1,0 +1,587 @@
+{
+  "width": 1280,
+  "height": 800,
+  "runs": 3,
+  "environment": {
+    "cpu": "AMD EPYC-Genoa Processor",
+    "logicalCpus": 12,
+    "initialLoad": [
+      4.54,
+      5.13,
+      6.45
+    ]
+  },
+  "durationMs": 3000,
+  "chromium": "158.0.8127.36",
+  "support": {
+    "decode": {
+      "config": {
+        "codec": "avc1.42001f",
+        "codedHeight": 800,
+        "codedWidth": 1280,
+        "flip": false,
+        "hardwareAcceleration": "no-preference",
+        "rotation": 0
+      },
+      "supported": true
+    },
+    "encode": {
+      "config": {
+        "alpha": "discard",
+        "bitrate": 2500000,
+        "bitrateMode": "variable",
+        "codec": "avc1.42001f",
+        "contentHint": "",
+        "framerate": 30,
+        "hardwareAcceleration": "no-preference",
+        "height": 800,
+        "latencyMode": "quality",
+        "width": 1280
+      },
+      "supported": false
+    }
+  },
+  "method": "Identical recorded Chromium JPEG75 frames replayed at capture cadence; one outstanding frame and latest pending. H264 candidate transcodes source JPEG with software libx264 ultrafast CRF23 baseline zero-latency. Local WebSocket decode/draw-to-next-RAF acknowledgment; post-capture presentation-ready latency excludes measured common capture latency. CPU seconds include exact replay interval; no remote network/TLS or photon measurement.",
+  "results": [
+    {
+      "run": 1,
+      "scene": "static",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 117371,
+      "kbps": 312.9893333333333,
+      "captureMs": {
+        "p50": 5.89990234375,
+        "p95": 5.89990234375
+      },
+      "postCapturePresentationMs": {
+        "p50": 27.689840999999774,
+        "p95": 27.689840999999774
+      },
+      "commonCaptureCpuSeconds": 0.09999999999999999,
+      "viewerChromeCpuSeconds": 0.04000000000000001,
+      "nodeCpuSeconds": 0.010733,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 1,
+      "scene": "static",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 47.741960315228,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 164135,
+      "kbps": 437.6933333333333,
+      "captureMs": {
+        "p50": 5.89990234375,
+        "p95": 5.89990234375
+      },
+      "postCapturePresentationMs": {
+        "p50": 43.75217500000042,
+        "p95": 43.75217500000042
+      },
+      "commonCaptureCpuSeconds": 0.09999999999999999,
+      "viewerChromeCpuSeconds": 0.04000000000000001,
+      "nodeCpuSeconds": 0.004542,
+      "encoderCpuSeconds": 0.01779500000000001
+    },
+    {
+      "run": 1,
+      "scene": "scroll",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 12028589,
+      "kbps": 32076.237333333334,
+      "captureMs": {
+        "p50": 4.97216796875,
+        "p95": 17.050048828125
+      },
+      "postCapturePresentationMs": {
+        "p50": 8.99386400000003,
+        "p95": 23.781465000001845
+      },
+      "commonCaptureCpuSeconds": 2.1,
+      "viewerChromeCpuSeconds": 1.1899999999999997,
+      "nodeCpuSeconds": 0.330802,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 1,
+      "scene": "scroll",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.431336796850644,
+      "sourceFrames": 91,
+      "sent": 90,
+      "rendered": 90,
+      "dropped": 1,
+      "bytes": 9458467,
+      "kbps": 25222.578666666668,
+      "captureMs": {
+        "p50": 4.97216796875,
+        "p95": 17.050048828125
+      },
+      "postCapturePresentationMs": {
+        "p50": 15.790844999999536,
+        "p95": 27.840438999999606
+      },
+      "commonCaptureCpuSeconds": 2.1,
+      "viewerChromeCpuSeconds": 1.1000000000000003,
+      "nodeCpuSeconds": 0.411996,
+      "encoderCpuSeconds": 0.674791
+    },
+    {
+      "run": 1,
+      "scene": "animation",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 10922146,
+      "kbps": 29125.72266666667,
+      "captureMs": {
+        "p50": 3.717041015625,
+        "p95": 17.72802734375
+      },
+      "postCapturePresentationMs": {
+        "p50": 10.782680999996956,
+        "p95": 19.54023899999811
+      },
+      "commonCaptureCpuSeconds": 2.0599999999999996,
+      "viewerChromeCpuSeconds": 1.0900000000000003,
+      "nodeCpuSeconds": 0.475188,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 1,
+      "scene": "animation",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.733806094719846,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 8531297,
+      "kbps": 22750.125333333333,
+      "captureMs": {
+        "p50": 3.717041015625,
+        "p95": 17.72802734375
+      },
+      "postCapturePresentationMs": {
+        "p50": 15.17042699999729,
+        "p95": 21.984843999995064
+      },
+      "commonCaptureCpuSeconds": 2.0599999999999996,
+      "viewerChromeCpuSeconds": 1.13,
+      "nodeCpuSeconds": 0.368451,
+      "encoderCpuSeconds": 0.669999
+    },
+    {
+      "run": 2,
+      "scene": "static",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 117371,
+      "kbps": 312.9893333333333,
+      "captureMs": {
+        "p50": 26.304931640625,
+        "p95": 26.304931640625
+      },
+      "postCapturePresentationMs": {
+        "p50": 9.256039999996574,
+        "p95": 9.256039999996574
+      },
+      "commonCaptureCpuSeconds": 0.09000000000000005,
+      "viewerChromeCpuSeconds": 0.010000000000000231,
+      "nodeCpuSeconds": 0.049945,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 2,
+      "scene": "static",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 47.741960315228,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 164135,
+      "kbps": 437.6933333333333,
+      "captureMs": {
+        "p50": 26.304931640625,
+        "p95": 26.304931640625
+      },
+      "postCapturePresentationMs": {
+        "p50": 25.98406800000157,
+        "p95": 25.98406800000157
+      },
+      "commonCaptureCpuSeconds": 0.09000000000000005,
+      "viewerChromeCpuSeconds": 0.040000000000000036,
+      "nodeCpuSeconds": 0.003516,
+      "encoderCpuSeconds": 0.014802
+    },
+    {
+      "run": 2,
+      "scene": "scroll",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 12028589,
+      "kbps": 32076.237333333334,
+      "captureMs": {
+        "p50": 2.50390625,
+        "p95": 17.196044921875
+      },
+      "postCapturePresentationMs": {
+        "p50": 8.207800000003772,
+        "p95": 20.317282000003615
+      },
+      "commonCaptureCpuSeconds": 1.9400000000000004,
+      "viewerChromeCpuSeconds": 1.1299999999999994,
+      "nodeCpuSeconds": 0.438247,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 2,
+      "scene": "scroll",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.431336796850644,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 9561326,
+      "kbps": 25496.869333333332,
+      "captureMs": {
+        "p50": 2.50390625,
+        "p95": 17.196044921875
+      },
+      "postCapturePresentationMs": {
+        "p50": 15.091370000001916,
+        "p95": 21.123207000004186
+      },
+      "commonCaptureCpuSeconds": 1.9400000000000004,
+      "viewerChromeCpuSeconds": 1.0899999999999996,
+      "nodeCpuSeconds": 0.444003,
+      "encoderCpuSeconds": 0.6495759999999999
+    },
+    {
+      "run": 2,
+      "scene": "animation",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 10922146,
+      "kbps": 29125.72266666667,
+      "captureMs": {
+        "p50": 2.968017578125,
+        "p95": 15.988037109375
+      },
+      "postCapturePresentationMs": {
+        "p50": 7.616507999999158,
+        "p95": 21.613677999994252
+      },
+      "commonCaptureCpuSeconds": 1.94,
+      "viewerChromeCpuSeconds": 1.0099999999999996,
+      "nodeCpuSeconds": 0.368474,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 2,
+      "scene": "animation",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.733806094719846,
+      "sourceFrames": 91,
+      "sent": 90,
+      "rendered": 90,
+      "dropped": 1,
+      "bytes": 8438926,
+      "kbps": 22503.802666666666,
+      "captureMs": {
+        "p50": 2.968017578125,
+        "p95": 15.988037109375
+      },
+      "postCapturePresentationMs": {
+        "p50": 19.805718999996316,
+        "p95": 25.73828699999285
+      },
+      "commonCaptureCpuSeconds": 1.94,
+      "viewerChromeCpuSeconds": 1.0099999999999996,
+      "nodeCpuSeconds": 0.326597,
+      "encoderCpuSeconds": 0.643452
+    },
+    {
+      "run": 3,
+      "scene": "static",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 117371,
+      "kbps": 312.9893333333333,
+      "captureMs": {
+        "p50": 23.79296875,
+        "p95": 23.79296875
+      },
+      "postCapturePresentationMs": {
+        "p50": 8.714922999999544,
+        "p95": 8.714922999999544
+      },
+      "commonCaptureCpuSeconds": 0.0699999999999996,
+      "viewerChromeCpuSeconds": 0.06999999999999984,
+      "nodeCpuSeconds": 0.006911,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 3,
+      "scene": "static",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 47.741960315228,
+      "sourceFrames": 1,
+      "sent": 1,
+      "rendered": 1,
+      "dropped": 0,
+      "bytes": 164135,
+      "kbps": 437.6933333333333,
+      "captureMs": {
+        "p50": 23.79296875,
+        "p95": 23.79296875
+      },
+      "postCapturePresentationMs": {
+        "p50": 113.10135499999888,
+        "p95": 113.10135499999888
+      },
+      "commonCaptureCpuSeconds": 0.0699999999999996,
+      "viewerChromeCpuSeconds": 0.040000000000000036,
+      "nodeCpuSeconds": 0.004034,
+      "encoderCpuSeconds": 0.017635999999999978
+    },
+    {
+      "run": 3,
+      "scene": "scroll",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 12028589,
+      "kbps": 32076.237333333334,
+      "captureMs": {
+        "p50": 3.106201171875,
+        "p95": 15.72998046875
+      },
+      "postCapturePresentationMs": {
+        "p50": 17.692494999995688,
+        "p95": 22.956613000002108
+      },
+      "commonCaptureCpuSeconds": 1.9500000000000002,
+      "viewerChromeCpuSeconds": 1.1299999999999997,
+      "nodeCpuSeconds": 0.319159,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 3,
+      "scene": "scroll",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.431336796850644,
+      "sourceFrames": 91,
+      "sent": 91,
+      "rendered": 91,
+      "dropped": 0,
+      "bytes": 9561326,
+      "kbps": 25496.869333333332,
+      "captureMs": {
+        "p50": 3.106201171875,
+        "p95": 15.72998046875
+      },
+      "postCapturePresentationMs": {
+        "p50": 17.012369000003673,
+        "p95": 23.968210999999428
+      },
+      "commonCaptureCpuSeconds": 1.9500000000000002,
+      "viewerChromeCpuSeconds": 1.1400000000000003,
+      "nodeCpuSeconds": 0.478896,
+      "encoderCpuSeconds": 0.6682809999999999
+    },
+    {
+      "run": 3,
+      "scene": "animation",
+      "codec": "jpeg",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": null,
+      "sourceFrames": 92,
+      "sent": 92,
+      "rendered": 92,
+      "dropped": 0,
+      "bytes": 11061312,
+      "kbps": 29496.832,
+      "captureMs": {
+        "p50": 4.18408203125,
+        "p95": 16.174072265625
+      },
+      "postCapturePresentationMs": {
+        "p50": 7.719181000007666,
+        "p95": 21.73399999999674
+      },
+      "commonCaptureCpuSeconds": 2.0299999999999985,
+      "viewerChromeCpuSeconds": 1.1499999999999984,
+      "nodeCpuSeconds": 0.476687,
+      "encoderCpuSeconds": 0
+    },
+    {
+      "run": 3,
+      "scene": "animation",
+      "codec": "h264",
+      "background": [
+        248,
+        248,
+        248,
+        255
+      ],
+      "jpegReferencePsnr": 37.733806094719846,
+      "sourceFrames": 92,
+      "sent": 92,
+      "rendered": 92,
+      "dropped": 0,
+      "bytes": 8655306,
+      "kbps": 23080.816,
+      "captureMs": {
+        "p50": 4.18408203125,
+        "p95": 16.174072265625
+      },
+      "postCapturePresentationMs": {
+        "p50": 17.275084000008064,
+        "p95": 22.56278900000325
+      },
+      "commonCaptureCpuSeconds": 2.0299999999999985,
+      "viewerChromeCpuSeconds": 1.1800000000000004,
+      "nodeCpuSeconds": 0.348727,
+      "encoderCpuSeconds": 0.607225
+    }
+  ]
+}
