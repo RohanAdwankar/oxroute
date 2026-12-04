@@ -548,7 +548,8 @@ async fn screencast(
     let mut target = String::new();
     let mut metadata = String::new();
     let mut sequence = 0;
-    let mut pending = None;
+    let mut pending = false;
+    let mut latest = None;
     // Only lightweight control/tab metadata is checked periodically. All image
     // frames come from Chromium's screencast events, including during animation.
     let mut refresh = tokio::time::interval(Duration::from_millis(500));
@@ -580,15 +581,14 @@ async fn screencast(
                     send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":WIDTH,"maxHeight":HEIGHT,"everyNthFrame":1})).await?;
                     socket = Some(next);
                     target = selected;
-                    pending = None;
+                    pending = false;
+                    latest = None;
                 }
             }
             message = viewer.recv() => {
                 match message {
                     Some(Ok(ViewerMessage::Text(text))) if text == "ack" => {
-                        if let (Some(frame), Some(socket)) = (pending.take(), socket.as_mut()) {
-                            send_cdp(socket, &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
-                        }
+                        pending = false;
                     }
                     Some(Ok(ViewerMessage::Close(_))) | None => return Ok(()),
                     Some(Err(error)) => return Err(error.into()),
@@ -602,15 +602,17 @@ async fn screencast(
                 ensure!(event.get("error").is_none(), "Browser stream: {}", event["error"]);
                 if event["method"] != "Page.screencastFrame" { continue; }
                 let frame = event["params"]["sessionId"].as_i64().context("Missing frame receipt")?;
-                if pending.is_some() {
-                    // A slow viewer gets one outstanding image, never an unbounded
-                    // queue of obsolete frames. Chromium may emit a second frame.
-                    send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
-                    continue;
-                }
-                let bytes = base64::engine::general_purpose::STANDARD.decode(event["params"]["data"].as_str().context("Missing screencast image")?)?;
+                // Retain the newest state even if the viewer is still loading
+                // its previous image; a static page might never repaint again.
+                latest = Some(event["params"]["data"].as_str().context("Missing screencast image")?.to_owned());
+                send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
+            }
+        }
+        if !pending {
+            if let Some(image) = latest.take() {
+                let bytes = base64::engine::general_purpose::STANDARD.decode(image)?;
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Binary(bytes.into()))).await??;
-                pending = Some(frame);
+                pending = true;
             }
         }
     }

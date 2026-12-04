@@ -67,9 +67,9 @@ proxy.on('upgrade', (req, socket, head) => {
   socket.on('close', () => { upstream.destroy(); tunnels.delete(socket); tunnels.delete(upstream); });
 });
 const base = `http://127.0.0.1:${await listen(proxy)}`;
-const fixture = createServer((_req, res) => {
+const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<!doctype html><title>Shared browser demo</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span><script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script><a href="/second" target="_blank">Open another tab</a>`);
+  res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -132,15 +132,24 @@ try {
   assert.ok(streamedFrames - beforeAnimation >= 4, 'Animation must arrive faster than the old screenshot poll');
   console.log('Animation: ' + (streamedFrames - beforeAnimation) + ' streamed images in 1.2 seconds.');
   assert.deepEqual(frameRequests, [], 'The viewer must not poll the screenshot API');
-  // A stalled viewer must not accumulate an image queue or block input/observations.
+  // A static final update must survive a slow viewer, without animation masking it.
+  await act({ action: 'navigate', url: site + '/static' });
+  await until(async () => (await api(target + '/snapshot')).page.title === 'Static browser demo');
+  await act({ action: 'click', x: 160, y: 255 });
+  await act({ action: 'type', text: 'Static draft' });
+  await until(async () => (await text()).includes('Static draft'));
   const stalled = new WebSocket(base.replace('http:', 'ws:') + target + '/stream');
-  let stalledFrames = 0;
-  stalled.on('message', (_data, binary) => { if (binary) stalledFrames++; });
+  let stalledFrames = 0; const retainedImages = [];
+  stalled.on('message', (data, binary) => { if (binary) { stalledFrames++; retainedImages.push(Buffer.from(data)); } });
   await until(() => stalledFrames === 1);
+  await act({ action: 'key', key: 'Tab' });
+  await act({ action: 'key', key: 'Enter' });
+  await until(async () => (await text()).includes('Saved: Static draft'));
   await pause(600);
   assert.equal(stalledFrames, 1);
   stalled.send('ack');
   await until(() => stalledFrames === 2);
+  assert.notDeepEqual(retainedImages[0], retainedImages[1], 'The delayed viewer must receive the newer static state');
   stalled.close();
   const jpeg = await fetch(native + target + '/frame');
   assert.equal(jpeg.headers.get('content-type'), 'image/jpeg');
