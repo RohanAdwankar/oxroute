@@ -69,12 +69,13 @@ proxy.on('upgrade', (req, socket, head) => {
 const base = `http://127.0.0.1:${await listen(proxy)}`;
 const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
+  if (req.url === '/child') { res.end(`<script>addEventListener('message',()=>{location.hash='frame-state';parent.postMessage('child navigated',location.origin)})</script>`); return; }
   res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222;min-height:1600px}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a><p id="scroll-status">Scroll: 0</p><script>addEventListener("scroll",()=>document.querySelector("#scroll-status").textContent="Scroll: "+Math.round(scrollY))</script><p id="input-state"></p><script>
 const held=new Set();let dragging=false,startX=0,drag=0,releaseX=0;
 const show=()=>document.querySelector('#input-state').textContent='Held:'+Array.from(held).join(',')+' Buttons:'+(dragging?1:0)+' Drag:'+drag+' Release:'+releaseX;
 addEventListener('keydown',e=>{held.add(e.key);show()});addEventListener('keyup',e=>{held.delete(e.key);show()});
 addEventListener('pointerdown',e=>{dragging=true;startX=e.clientX;show()});addEventListener('pointermove',e=>{if(dragging){drag=Math.round(e.clientX-startX);show()}});addEventListener('pointerup',e=>{dragging=false;releaseX=Math.round(e.clientX);show()});show();
-</script>`);
+</script><iframe id="child" src="/child" style="position:absolute;width:1px;height:1px;right:0;top:0;border:0"></iframe><p id="child-state">Child ready</p><script>addEventListener('keydown',e=>{if(e.key==='F9')document.querySelector('#child').contentWindow.postMessage('navigate',location.origin)});addEventListener('message',e=>{if(e.data==='child navigated')document.querySelector('#child-state').textContent='Child navigation ready'})</script>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -93,8 +94,9 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   const frameRequests = [];
   let streamedFrames = 0;
-  const sentInputs = [], receipts = [];
+  const sentInputs = [], receipts = [], receivedFrames = [];
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { readText: () => new Promise(resolve => { window.resolveFixturePaste = resolve; }) } });
     const NativeSocket = window.WebSocket;
     window.WebSocket = class extends NativeSocket {
       constructor(...args) { super(...args); if (String(args[0]).endsWith('/stream')) window.fixtureViewer = this; }
@@ -102,7 +104,7 @@ try {
   });
   page.on('request', request => { if (request.url().endsWith('/frame')) frameRequests.push(request.url()); });
   page.on('websocket', socket => { if (socket.url().endsWith('/stream')) {
-    socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; else { try { const message = JSON.parse(event.payload); if (message.receipt) receipts.push(message.receipt); } catch {} } });
+    socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; else { try { const message = JSON.parse(event.payload); if (message.receipt) receipts.push(message.receipt); if (message.frame) receivedFrames.push(message.frame); } catch {} } });
     socket.on('framesent', event => { try { const message = JSON.parse(event.payload); if (message.type === 'input') sentInputs.push(message); } catch {} });
   } });
   await page.goto(`${base}/?agent=${agent.id}`);
@@ -115,6 +117,11 @@ try {
   const target = `/api/browsers/${info.id}`;
   const act = input => api(target + '/action', { agentId: agent.id, ...input });
   const text = async () => JSON.stringify((await api(target + '/snapshot')).nodes);
+  const currentView = async () => {
+    const context = (await api(target)).context;
+    await until(() => JSON.stringify(receivedFrames.at(-1)) === JSON.stringify(context));
+    await pane.getByText('You have control', { exact: true }).waitFor();
+  };
   const screenPixel = () => pane.getByAltText('Shared browser screen').evaluate(image => {
     if (!image.complete || !image.naturalWidth) return -1;
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
@@ -211,6 +218,9 @@ try {
   await page.keyboard.type('Human edit');
   await until(async () => (await text()).includes('Human edit'));
   assert.ok(!(await text()).includes('blocked agent'));
+  await screen.focus(); await page.keyboard.press('F9');
+  await until(async () => (await text()).includes('Child navigation ready'));
+  await pane.getByText('You have control', { exact: true }).waitFor();
   // Real press/release events preserve held keys and drag state until release.
   await screen.focus();
   await page.keyboard.down('ArrowRight');
@@ -256,7 +266,9 @@ try {
   await until(async () => (await screen.boundingBox()).width > fitWidth * 2);
   await scroller.evaluate(node => { node.scrollLeft = 100; node.scrollTop = 100; });
   const enlarged = await screen.boundingBox();
+  const beforeClickPan = await scroller.evaluate(node => ({ left: node.scrollLeft, top: node.scrollTop }));
   await page.mouse.click(enlarged.x + 160 * enlarged.width / 1280, enlarged.y + 255 * enlarged.height / 800);
+  assert.deepEqual(await scroller.evaluate(node => ({ left: node.scrollLeft, top: node.scrollTop })), beforeClickPan, 'Focusing the remote viewport preserves the local pan');
   await page.keyboard.press('Control+a'); await page.keyboard.type('Zoom edit');
   await until(async () => (await text()).includes('Zoom edit'));
   await page.keyboard.press('Control+a'); await page.keyboard.type('Human edit');
@@ -287,6 +299,7 @@ try {
       await pause(250);
       assert.ok(await pane.getByRole('button', { name: 'Resume agent', exact: true }).isVisible());
       const bounds = await pane.boundingBox();
+      assert.ok(await pane.getByLabel('Browser address').evaluate(node => node.clientWidth - parseFloat(getComputedStyle(node).paddingLeft) - parseFloat(getComputedStyle(node).paddingRight)) >= 96, 'The address retains usable text width');
       for (const control of [pane.getByRole('button', { name: 'Resume agent', exact: true }), pane.getByRole('button', { name: 'End browser', exact: true }), viewZoom]) {
         const box = await control.boundingBox();
         assert.ok(box.x >= bounds.x - 1 && box.x + box.width <= bounds.x + bounds.width + 1, 'Browser controls remain inside narrow and magnified panes');
@@ -344,6 +357,39 @@ try {
   await page.setViewportSize({ width: 1440, height: 960 });
   await options.click();
   await rejectedPacket(staleInput.context);
+  const beforeHash = (await api(target)).context;
+  await pane.getByLabel('Browser address').fill(site + '/static#view');
+  await pane.getByLabel('Browser address').press('Enter');
+  await until(async () => (await api(target + '/snapshot')).page.url.endsWith('#view'));
+  await currentView();
+  await rejectedPacket(beforeHash);
+  await pane.getByLabel('Browser address').fill(site + '/static');
+  await pane.getByLabel('Browser address').press('Enter');
+  await until(async () => !(await api(target + '/snapshot')).page.url.includes('#'));
+  await currentView();
+  const originalInputBox = await screen.boundingBox();
+  await page.mouse.click(originalInputBox.x + 160 * originalInputBox.width / 1280, originalInputBox.y + 255 * originalInputBox.height / 800);
+  await page.keyboard.press('Control+a'); await page.keyboard.type('Human edit');
+  await until(async () => (await text()).includes('Human edit'));
+  await screen.focus(); await page.keyboard.press('Control+v');
+  await page.waitForFunction(() => typeof window.resolveFixturePaste === 'function');
+  await pane.getByLabel('New browser tab', { exact: true }).click();
+  await until(async () => (await api(target)).tabs.length === 2);
+  await currentView();
+  await pane.getByLabel('Browser address').fill(site + '/static');
+  await pane.getByLabel('Browser address').press('Enter');
+  await until(async () => (await api(target + '/snapshot')).page.url === site + '/static');
+  await currentView();
+  const pasteBox = await screen.boundingBox();
+  await page.mouse.click(pasteBox.x + 160 * pasteBox.width / 1280, pasteBox.y + 255 * pasteBox.height / 800);
+  const clipboardReceipts = receipts.length;
+  await page.evaluate(() => window.resolveFixturePaste('Delayed clipboard input'));
+  await until(() => receipts.slice(clipboardReceipts).some(receipt => receipt.error?.includes('Page changed')));
+  assert.ok(!(await text()).includes('Delayed clipboard input'), 'Deferred paste must remain bound to its originating view');
+  await pane.getByLabel('Close browser tab', { exact: true }).click();
+  await until(async () => (await api(target)).tabs.length === 1);
+  await currentView();
+  assert.ok((await text()).includes('Human edit'), 'Closing the temporary tab preserves original populated input');
   await rejectedPacket({ ...staleInput.context, document: 'previous-document' });
   await rejectedPacket({ ...staleInput.context, target: 'previous-tab' });
   const previousTurns = turns.length;
@@ -356,10 +402,11 @@ try {
   await rejectedPacket(staleInput.context);
   await pane.getByRole('button', { name: 'Resume agent', exact: true }).click();
   await pane.getByText('Agent has control', { exact: true }).waitFor();
+  assert.equal(await cursor.count(), 0, 'Resume does not restore an old agent cursor');
+  await act({ action: 'click', x: 160, y: 255 });
   await act({ action: 'key', key: 'Tab' });
   await act({ action: 'key', key: 'Enter' });
   await until(async () => (await text()).includes('Saved: Human edit'));
-  assert.equal(await cursor.count(), 0, 'Resume does not restore an old agent cursor');
   await act({ action: 'move', x: 450, y: 350 });
   await cursor.waitFor();
   await act({ action: 'newTab' });

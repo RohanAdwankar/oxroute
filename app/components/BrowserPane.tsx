@@ -72,7 +72,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           const message = JSON.parse(event.data);
           if (message.frame) { incoming.current = message.frame; return; }
           if (message.authenticated || message.released) return;
-          if (message.receipt) { if (message.receipt.error) setError(message.receipt.error); return; }
+          if (message.receipt) { setError(message.receipt.error ?? ""); return; }
           if (Object.hasOwn(message, "cursor")) {
             const next: AgentCursor | null = message.cursor;
             if (next?.click && next.click.age >= 600) next.click = null;
@@ -117,8 +117,8 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     };
   }, [id]);
 
-  const send = useCallback((input: object) => {
-    const socket = stream.current, context = displayed.current, info = currentInfo.current;
+  const send = useCallback((input: object, context = displayed.current) => {
+    const socket = stream.current, info = currentInfo.current;
     if (socket?.readyState !== WebSocket.OPEN || !context || !info?.context) { setError("Wait for the current browser view"); return; }
     socket.send(JSON.stringify({ type: "input", id: ++receipt.current, context, ...input }));
   }, []);
@@ -154,7 +154,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       release();
       currentInfo.current = { ...currentInfo.current, ...next };
       setInfo(current => ({ ...current, ...next })); setError("");
-      if (next.human) viewport.current?.focus();
+      if (next.human) viewport.current?.focus({ preventScroll: true });
     } catch (error) { setError(String(error)); }
     finally { setBusy(false); }
   };
@@ -166,7 +166,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       <button aria-label="End browser" title="End browser" className="cursor-pointer px-1 text-faint hover:text-ink" onClick={() => void browserApi(`/${id}`, { controller: controller.current }, "DELETE").then(onEnd).catch(error => setError(String(error)))}>×</button>
     </header>
     {info?.tabs && info.tabs.length > 1 && <div aria-label="Browser tabs" className="flex shrink-0 gap-1 overflow-x-auto p-1 text-[12px]">{info.tabs.map(tab => <button key={tab.id} disabled={!human} aria-pressed={tab.id === info.target} className={`max-w-48 truncate px-2 py-1 disabled:opacity-50 ${tab.id === info.target ? "bg-band" : "text-faint"}`} onClick={() => send({ action: "selectTab", target: tab.id })}>{tab.title || tab.url || "New tab"}</button>)}</div>}
-    <form aria-label="Browser navigation" className="relative flex shrink-0 items-center gap-1 border-b border-rule p-1 text-[12px]" onSubmit={event => { event.preventDefault(); if (human && url.trim()) send({ action: "navigate", url: url.includes(":") ? url.trim() : `https://${url.trim()}` }); }}>
+    <form aria-label="Browser navigation" className="relative flex flex-wrap shrink-0 items-center gap-1 border-b border-rule p-1 text-[12px]" onSubmit={event => { event.preventDefault(); if (human && url.trim()) send({ action: "navigate", url: url.includes(":") ? url.trim() : `https://${url.trim()}` }); }}>
       <button type="button" aria-label="Browser back" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "back" })}>←</button>
       <button type="button" aria-label="Browser forward" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "forward" })}>→</button>
       <button type="button" aria-label="Browser reload" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "reload" })}>↻</button>
@@ -189,7 +189,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           </label>
         </div>
       </details>
-      <input ref={address} aria-label="Browser address" placeholder="Enter a URL" disabled={!human} value={url} onChange={event => setUrl(event.target.value)} className="min-w-0 flex-1 bg-band px-2 py-1 outline-none disabled:opacity-50" />
+      <input ref={address} aria-label="Browser address" placeholder="Enter a URL" disabled={!human} value={url} onChange={event => setUrl(event.target.value)} className="min-w-32 flex-1 bg-band px-2 py-1 outline-none disabled:opacity-50" />
       <button disabled={!human} className="px-2 disabled:opacity-30">Go</button>
       {(info?.tabs?.length ?? 0) > 1 && <button type="button" aria-label="Close browser tab" disabled={!human} className="px-2 disabled:opacity-30" onClick={() => send({ action: "closeTab", target: info!.target })}>×</button>}
     </form>
@@ -201,7 +201,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           if (!human) return;
           event.stopPropagation(); event.preventDefault();
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") { address.current?.focus(); address.current?.select(); return; }
-          if (event.key.toLowerCase() === "v" && (event.ctrlKey || event.metaKey)) { void navigator.clipboard.readText().then(text => send({ action: "type", text })).catch(error => setError(String(error))); return; }
+          if (event.key.toLowerCase() === "v" && (event.ctrlKey || event.metaKey)) { const context = displayed.current; void navigator.clipboard.readText().then(text => send({ action: "type", text }, context)).catch(error => setError(String(error))); return; }
           send({ action: "keyDown", key: event.key, code: event.code, text: event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey ? event.key : event.key === "Enter" ? "\r" : "", modifiers: modifiers(event), repeat: event.repeat });
         }}
         onKeyUp={event => {
@@ -213,7 +213,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
         onContextMenu={event => { if (human) event.preventDefault(); }}
         onPointerDown={event => {
           if (!human) return;
-          event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId);
+          event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId);
           const box = event.currentTarget.getBoundingClientRect();
           send({ action: "pointerDown", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
         }}
