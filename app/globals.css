@@ -370,7 +370,6 @@ mjx-container svg { display: inline; max-width: none; }
   [data-routing-layout="active"] > [data-working-agents] { grid-column: 1; grid-row: 3; }
 }
 
-
 [data-routing-layout="active"]:has(> [data-inbox-pane][data-pane-open="false"]) { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
 [data-routing-layout="active"]:has(> [data-inbox-pane][data-pane-open="false"]):has([data-working-agents]) { grid-template-rows: minmax(0,2fr) minmax(0,1fr); }
 [data-routing-layout="active"] > [data-inbox-pane][data-pane-open="false"] { display: none; }
