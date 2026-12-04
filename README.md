@@ -239,6 +239,12 @@ from the user's normal browser. A daemon restart pauses restored browsers for
 human control; an uninterrupted page session lasts for the browser process's
 lifetime. Profile files remain after ending a session.
 
+The browser pane receives Chromium screencast frames over a same-origin WebSocket at
+`/api/browsers/<id>/stream`. Frames are acknowledged after image loading so slow
+viewers do not accumulate stale images. Control and tab metadata share the stream;
+the viewer reconnects automatically after a connection interruption. The agent’s
+`/frame` screenshot and `/snapshot` accessibility endpoints remain available.
+
 Agents use `/api/browsers` to create or reuse their conversation's browser,
 `/<id>/snapshot` for the current page and accessibility tree, `/<id>/frame` for
 a JPEG, and `/<id>/action` for navigation, input and tab actions. Agent requests

@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { resolve, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright';
 import {baseEnv} from './daemon-env.mjs';
 
 assert.ok(process.env.TEST_DAEMON && process.env.TEST_URL);
-const { WebSocketServer } = createRequire(import.meta.url)('next/dist/compiled/ws');
+const { WebSocketServer, WebSocket } = createRequire(import.meta.url)('next/dist/compiled/ws');
 await mkdir(resolve('.tmp'), { recursive: true });
 const root = await mkdtemp(resolve('.tmp/browser-handoff-'));
 const listen = server => new Promise(done => server.listen(0, '127.0.0.1', () => done(server.address().port)));
@@ -38,8 +39,8 @@ rpc.on('connection', socket => socket.on('message', raw => {
   }
   socket.send(JSON.stringify({ id, result }));
 }));
-const reserve = createServer(), port = await listen(reserve);
-await new Promise(done => reserve.close(done));
+const reserve = createServer(), port = process.env.TEST_PORT ? Number(process.env.TEST_PORT) : await listen(reserve);
+if (reserve.listening) await new Promise(done => reserve.close(done));
 const native = `http://127.0.0.1:${port}`, config = join(root, 'config.toml');
 await writeFile(config, `owner = "fixture"\nlisten = "127.0.0.1:${port}"\nworkspace = ${JSON.stringify(root)}\n[limits]\nmin_free_bytes = 0\n[paths]\ndatabase = ${JSON.stringify(join(root, 'test.sqlite3'))}\nartifacts = ${JSON.stringify(join(root, 'artifacts'))}\nattachments = ${JSON.stringify(join(root, 'attachments'))}\n`);
 const sandbox = process.env.TEST_BROWSER_SANDBOX ?? 'false';
@@ -52,10 +53,23 @@ const proxy = createServer((req, res) => {
   upstream.on('error', () => { if (!res.headersSent) res.writeHead(502); res.end(); });
   req.pipe(upstream); res.on('close', () => upstream.destroy());
 });
+// Exercise the same-origin WebSocket through Next's rewrite, not a direct CDP connection.
+const tunnels = new Set();
+proxy.on('upgrade', (req, socket, head) => {
+  const destination = new URL(process.env.TEST_URL);
+  const upstream = connect(Number(destination.port), destination.hostname, () => {
+    upstream.write(req.method + ' ' + req.url + ' HTTP/' + req.httpVersion + '\r\n' + req.rawHeaders.reduce((lines, value, index) => lines + (index % 2 ? ': ' + value + '\r\n' : value), '') + '\r\n');
+    if (head.length) upstream.write(head);
+    socket.pipe(upstream); upstream.pipe(socket);
+  });
+  tunnels.add(socket); tunnels.add(upstream);
+  for (const connection of [socket, upstream]) connection.on('error', () => { socket.destroy(); upstream.destroy(); });
+  socket.on('close', () => { upstream.destroy(); tunnels.delete(socket); tunnels.delete(upstream); });
+});
 const base = `http://127.0.0.1:${await listen(proxy)}`;
 const fixture = createServer((_req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<!doctype html><title>Shared browser demo</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><a href="/second" target="_blank">Open another tab</a>`);
+  res.end(`<!doctype html><title>Shared browser demo</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span><script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script><a href="/second" target="_blank">Open another tab</a>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -72,6 +86,10 @@ try {
   await api('/api/rename', { agent: agent.id, name: 'Browser handoff demo' });
   page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   page.on('pageerror', error => errors.push(String(error)));
+  const frameRequests = [];
+  let streamedFrames = 0;
+  page.on('request', request => { if (request.url().endsWith('/frame')) frameRequests.push(request.url()); });
+  page.on('websocket', socket => { if (socket.url().endsWith('/stream')) socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; }); });
   await page.goto(`${base}/?agent=${agent.id}`);
   await page.getByLabel('Choose visible agents', { exact: true }).click();
   await page.getByRole('button', { name: 'New browser', exact: true }).click();
@@ -82,6 +100,12 @@ try {
   const target = `/api/browsers/${info.id}`;
   const act = input => api(target + '/action', { agentId: agent.id, ...input });
   const text = async () => JSON.stringify((await api(target + '/snapshot')).nodes);
+  const screenPixel = () => pane.getByAltText('Shared browser screen').evaluate(image => {
+    if (!image.complete || !image.naturalWidth) return -1;
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d'); context.drawImage(image, 500, 500, 1, 1, 0, 0, 1, 1);
+    return context.getImageData(0, 0, 1, 1).data[0];
+  });
   assert.equal((await api('/api/browsers', { agentId: agent.id })).id, info.id, 'Reopening reuses the conversation browser');
   assert.ok(!Object.hasOwn(info, 'controller'), 'Agent metadata never exposes human credentials');
   await assert.rejects(() => api(target + '/action', { agentId: other.id, action: 'type', text: 'wrong owner' }));
@@ -102,6 +126,22 @@ try {
   await act({ action: 'key', key: 'Tab', modifiers: 8 });
   await act({ action: 'type', text: 'Agent draft' });
   await until(async () => (await text()).includes('Agent draft'));
+  await until(() => streamedFrames > 2);
+  const beforeAnimation = streamedFrames;
+  await pause(1200);
+  assert.ok(streamedFrames - beforeAnimation >= 4, 'Animation must arrive faster than the old screenshot poll');
+  console.log('Animation: ' + (streamedFrames - beforeAnimation) + ' streamed images in 1.2 seconds.');
+  assert.deepEqual(frameRequests, [], 'The viewer must not poll the screenshot API');
+  // A stalled viewer must not accumulate an image queue or block input/observations.
+  const stalled = new WebSocket(base.replace('http:', 'ws:') + target + '/stream');
+  let stalledFrames = 0;
+  stalled.on('message', (_data, binary) => { if (binary) stalledFrames++; });
+  await until(() => stalledFrames === 1);
+  await pause(600);
+  assert.equal(stalledFrames, 1);
+  stalled.send('ack');
+  await until(() => stalledFrames === 2);
+  stalled.close();
   const jpeg = await fetch(native + target + '/frame');
   assert.equal(jpeg.headers.get('content-type'), 'image/jpeg');
   assert.ok((await jpeg.arrayBuffer()).byteLength > 1000);
@@ -120,6 +160,18 @@ try {
   await pane.getByText('You have control', { exact: true }).waitFor();
   assert.ok((await text()).includes('Human edit'), 'Reloading Oxroute preserves the remote page state and human control');
   if (process.env.SCREENSHOT) { await pane.getByAltText('Shared browser screen').waitFor(); await pause(700); await page.screenshot({ path: process.env.SCREENSHOT }); }
+  if (process.env.SCREENSHOT_DIR) {
+    await mkdir(process.env.SCREENSHOT_DIR, { recursive: true });
+    for (const width of [1440, 640]) for (const zoom of [0.8, 1, 1.25]) {
+      await page.setViewportSize({ width, height: 960 });
+      await page.evaluate(zoom => { document.body.style.zoom = String(zoom); }, zoom);
+      await pause(250);
+      assert.ok(await pane.getByRole('button', { name: 'Resume agent', exact: true }).isVisible());
+      await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'browser-' + width + '-' + zoom + '.png') });
+    }
+    await page.evaluate(() => { document.body.style.zoom = ''; });
+    await page.setViewportSize({ width: 1440, height: 960 });
+  }
   const previousTurns = turns.length;
   await pane.getByRole('button', { name: 'Resume agent', exact: true }).click();
   await pane.getByText('Agent has control', { exact: true }).waitFor();
@@ -130,23 +182,28 @@ try {
   await act({ action: 'newTab' });
   const tabs = await api(target);
   assert.equal(tabs.tabs.length, 2);
+  await until(async () => (await pane.getByLabel('Browser address').inputValue()) === 'about:blank');
+  await until(async () => (await screenPixel()) >= 254);
   const original = tabs.tabs.find(tab => tab.url.startsWith(site));
   await act({ action: 'selectTab', target: original.id });
   assert.ok((await text()).includes('Saved: Human edit'), 'Switching tabs preserves form and page state');
+  await until(async () => (await pane.getByLabel('Browser address').inputValue()).startsWith(site));
+  await until(async () => { const pixel = await screenPixel(); return pixel > 0 && pixel < 254; });
   await act({ action: 'closeTab', target: tabs.target });
   await until(async () => (await api(target)).tabs.length === 1);
   daemon.kill('SIGTERM'); if (daemon.exitCode === null) await new Promise(done => daemon.once('exit', done));
   daemon = start();
   await until(async () => { try { return (await fetch(native + '/api/health')).ok; } catch { return false; } });
   assert.equal((await api('/api/browsers'))[0].human, true, 'Daemon restart restores the browser in human control');
-  await page.reload();
+  // The existing viewer reconnects without a page reload after daemon restart.
   await pane.getByText('You have control', { exact: true }).waitFor();
   await assert.rejects(() => act({ action: 'type', text: 'still paused' }), /Human has control/);
+  assert.deepEqual(frameRequests, [], 'No frame polling after handoff, tabs or reconnect');
   assert.deepEqual(errors, []);
   await pane.getByRole('button', { name: 'End browser', exact: true }).click();
   await until(async () => !(await api('/api/browsers')).length);
   await assert.rejects(() => act({ action: 'type', text: 'ended session' }), /No such browser/);
-  console.log('Real Chromium: agent isolation, screenshots, scaled human input, takeover, preserved state, UI reload, resume wake, tabs, safe daemon restart and cleanup pass.');
+  console.log('Real Chromium: WebSocket animation, bounded slow viewers, screenshots, accessibility, scaled input, takeover, preserved state, resume wake, tabs, reconnect and cleanup pass.');
 } catch (error) {
   console.error(errors);
   if (page) { console.error((await page.locator("body").innerText()).slice(0, 3000)); if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT }); }
@@ -154,6 +211,7 @@ try {
 } finally {
   await browser.close();
   daemon.kill('SIGTERM'); if (daemon.exitCode === null) await new Promise(done => daemon.once('exit', done));
+  for (const socket of tunnels) socket.destroy();
   for (const server of [proxy, fixture]) { server.closeAllConnections(); await new Promise(done => server.close(done)); }
   for (const socket of rpc.clients) socket.terminate(); rpc.close(); await new Promise(done => rpcHttp.close(done));
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

@@ -16,6 +16,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const controller = useRef("");
+  const stream = useRef<WebSocket | null>(null);
   const address = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const sending = useRef(Promise.resolve());
@@ -24,30 +25,49 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
 
   useEffect(() => {
     const abort = new AbortController();
-    let active = true, timer: ReturnType<typeof setTimeout>, objectUrl = "";
-    const poll = async () => {
-      try {
-        const [next, frame] = await Promise.all([
-          browserApi<BrowserInfo>(`/${id}`, undefined, "GET", abort.signal),
-          fetch(`/api/browsers/${id}/frame`, { cache: "no-store", signal: abort.signal }),
-        ]);
+    let active = true, timer: ReturnType<typeof setTimeout>, objectUrl = "", retry = 250;
+    let socket: WebSocket | null = null;
+    const connect = () => {
+      if (!active) return;
+      let url: URL;
+      try { url = new URL(`/api/browsers/${id}/stream`, location.href); }
+      catch (error) { setError(String(error)); return; }
+      url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(url);
+      const current = socket;
+      current.binaryType = "blob";
+      stream.current = current;
+      current.onmessage = event => {
+        if (!active || current !== stream.current) return;
+        if (typeof event.data === "string") {
+          const message = JSON.parse(event.data);
+          if (message.error) { setError(message.error); return; }
+          const next: BrowserInfo = message.info;
+          setInfo(next);
+          if (document.activeElement !== address.current) setUrl(next.tabs?.find(tab => tab.id === next.target)?.url ?? "");
+        } else {
+          const nextUrl = URL.createObjectURL(event.data);
+          if (objectUrl) URL.revokeObjectURL(objectUrl);
+          objectUrl = nextUrl;
+          setImage(nextUrl); setError(""); retry = 250;
+        }
+      };
+      current.onclose = () => {
         if (!active) return;
-        setInfo(next);
-        if (!frame.ok) throw new Error((await frame.json()).error ?? "Browser disconnected");
-        const blob = await frame.blob();
-        if (!active) return;
-        const nextUrl = URL.createObjectURL(blob);
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        objectUrl = nextUrl;
-        setImage(nextUrl); setError("");
-        if (document.activeElement !== address.current) setUrl(next.tabs?.find(tab => tab.id === next.target)?.url ?? "");
-      } catch (error) { if (active) setError(String(error)); }
-      if (active) timer = setTimeout(poll, document.hidden ? 2000 : 500);
+        setError("Browser disconnected. Reconnecting…");
+        timer = setTimeout(connect, retry);
+        retry = Math.min(retry * 2, 5000);
+      };
+      current.onerror = () => current.close();
     };
-    void browserApi<{ controller: string }>(`/${id}/claim`, {}).then(result => {
-      if (active) { controller.current = result.controller; void poll(); }
+    void browserApi<{ controller: string }>(`/${id}/claim`, {}, "POST", abort.signal).then(result => {
+      if (active) { controller.current = result.controller; connect(); }
     }).catch(error => { if (active) setError(String(error)); });
-    return () => { active = false; clearTimeout(timer); abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl); };
+    return () => {
+      active = false; clearTimeout(timer); abort.abort(); socket?.close();
+      if (stream.current === socket) stream.current = null;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [id]);
 
   const send = useCallback((input: object) => {
@@ -109,7 +129,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           send({ action: "scroll", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        {image ? <img src={image} alt="Shared browser screen" draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
+        {image ? <img src={image} alt="Shared browser screen" onLoad={() => { if (stream.current?.readyState === WebSocket.OPEN) stream.current.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
       </div>
     </div>
   </section>;
