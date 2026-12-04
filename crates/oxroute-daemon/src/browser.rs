@@ -69,6 +69,8 @@ struct Click {
 struct Session {
     pointer: watch::Sender<Option<Pointer>>,
     pointer_sequence: u64,
+    control_generation: String,
+    held: HashMap<String, Vec<Value>>,
     record: Record,
     live: Option<Live>,
     closed: bool,
@@ -99,6 +101,8 @@ pub fn routes(hub: Arc<Hub>) -> Result<(Router, Arc<Browsers>)> {
                     closed: false,
                     pointer: watch::channel(None).0,
                     pointer_sequence: 0,
+                    control_generation: new_id("browser-control"),
+                    held: HashMap::new(),
                 })),
             )
         })
@@ -478,6 +482,8 @@ async fn create(
         closed: false,
         pointer: watch::channel(None).0,
         pointer_sequence: 0,
+        control_generation: new_id("browser-control"),
+        held: HashMap::new(),
     };
     session.live(state.profile(&info.id)).await?;
     sessions.insert(info.id.clone(), Arc::new(Mutex::new(session)));
@@ -500,14 +506,18 @@ async fn control(
     State(state): BrowserState,
     Path(id): Path<String>,
     Json(body): Json<Control>,
-) -> Result<Json<Info>, Failed> {
+) -> Result<Json<Value>, Failed> {
     let session = state.session(&id).await?;
     let mut session = session.lock().await;
     session.owner(&body.controller)?;
     let resume = session.record.info.human && !body.human;
+    session.release_inputs(None).await?;
+    session.control_generation = new_id("browser-control");
     session.record.info.human = body.human;
     session.pointer.send_replace(None);
     let info = session.record.info.clone();
+    let mut response = serde_json::to_value(&info)?;
+    if session.live.is_some() { response["context"] = serde_json::to_value(session.context(state.profile(&id)).await?)?; }
     drop(session);
     state.save().await?;
     if resume {
@@ -524,7 +534,7 @@ async fn control(
             }
         });
     }
-    Ok(Json(info))
+    Ok(Json(response))
 }
 async fn close(
     State(state): BrowserState,
@@ -543,6 +553,90 @@ async fn close(
     state.save().await?;
     Ok(Json(json!({"ok":true})))
 }
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
+struct PageContext {
+    target: String,
+    document: String,
+    url: String,
+    control: String,
+}
+fn frame_url(frame: &Value) -> String {
+    format!("{}{}", frame["url"].as_str().unwrap_or_default(), frame["urlFragment"].as_str().unwrap_or_default())
+}
+impl Session {
+    async fn context(&mut self, profile: PathBuf) -> Result<PageContext> {
+        let control = self.control_generation.clone();
+        let live = self.live(profile).await?;
+        let tree = live.call("Page.getFrameTree", json!({})).await?;
+        Ok(PageContext { target: live.target.clone(), document: tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned(), url: frame_url(&tree["frameTree"]["frame"]), control })
+    }
+    async fn release_inputs(&mut self, owner: Option<&str>) -> Result<()> {
+        let owners: Vec<_> = self.held.keys().filter(|key| owner.is_none_or(|owner| *key == owner)).cloned().collect();
+        let mut failure = None;
+        for owner in owners {
+            if let Some(events) = self.held.remove(&owner) {
+                if let Some(live) = self.live.as_mut() {
+                    for event in events {
+                        let method = if event["type"] == "keyUp" { "Input.dispatchKeyEvent" } else { "Input.dispatchMouseEvent" };
+                        if let Err(error) = live.call(method, event.clone()).await {
+                            self.held.entry(owner.clone()).or_default().push(event);
+                            failure = Some(error);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(error) = failure { return Err(error.context("Could not release browser input")); }
+        Ok(())
+    }
+}
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum ViewerInput {
+    Authenticate { controller: String },
+    Input { id: u64, context: PageContext, #[serde(flatten)] input: Input },
+    Release,
+}
+async fn viewer_input(session: &mut Session, profile: PathBuf, owner: &str, context: PageContext, input: Input) -> Result<()> {
+    ensure!(session.record.info.human, "Take control before interacting");
+    let current = session.context(profile.clone()).await?;
+    if current != context {
+        session.release_inputs(Some(owner)).await?;
+        anyhow::bail!("Page changed; wait for the current view");
+    }
+    apply_input(session, profile, owner, input).await
+}
+async fn apply_input(session: &mut Session, profile: PathBuf, owner: &str, input: Input) -> Result<()> {
+    let release = match &input {
+        Input::KeyDown { key, code, .. } => Some(json!({"type":"keyUp","key":key,"code":code,"modifiers":0,"windowsVirtualKeyCode":key_code(key)})),
+        Input::PointerDown { x, y, button, .. } => Some(json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":1})),
+        _ => None,
+    };
+    let navigation = matches!(&input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload);
+    if navigation { session.release_inputs(None).await?; session.pointer.send_replace(None); }
+    let remove = match &input {
+        Input::KeyUp { code, .. } => Some(("code", code.clone())),
+        Input::PointerUp { button, .. } => Some(("button", button.clone())),
+        _ => None,
+    };
+    let pointer_position = match &input {
+        Input::PointerDown { x, y, .. } | Input::PointerUp { x, y, .. } | Input::PointerMove { x, y, .. } | Input::Scroll { x, y, .. } => Some((*x, *y)),
+        _ => None,
+    };
+    perform(session.live(profile).await?, input).await?;
+    if let Some((x, y)) = pointer_position {
+        for event in session.held.values_mut().flatten().filter(|event| event["type"] == "mouseReleased") {
+            event["x"] = json!(x); event["y"] = json!(y);
+        }
+    }
+    let held = session.held.entry(owner.to_owned()).or_default();
+    if let Some((field, value)) = remove { held.retain(|event| event[field] != value); }
+    if let Some(release) = release {
+        held.retain(|event| !(event["code"] == release["code"] && event["button"] == release["button"]));
+        held.push(release);
+    }
+    Ok(())
+}
 // The viewer has its own CDP connection; streaming never consumes responses or
 // events needed by the agent's screenshot, accessibility or input connection.
 async fn stream(
@@ -553,9 +647,11 @@ async fn stream(
     let session = state.session(&id).await?;
     (!session.lock().await.closed).then_some(()).context("Browser session ended")?;
     Ok(upgrade.on_upgrade(move |mut viewer| async move {
-        if let Err(error) = screencast(&mut viewer, state, session, id).await {
+        let owner = new_id("browser-viewer");
+        if let Err(error) = screencast(&mut viewer, state, session.clone(), id, &owner).await {
             let _ = viewer.send(ViewerMessage::Text(json!({"error":error.to_string()}).to_string().into())).await;
         }
+        let _ = session.lock().await.release_inputs(Some(&owner)).await;
         let _ = viewer.close().await;
     }))
 }
@@ -565,7 +661,12 @@ async fn screencast(
     state: Arc<Browsers>,
     session: Arc<Mutex<Session>>,
     id: String,
+    owner: &str,
 ) -> Result<()> {
+    let mut authenticated = false;
+    let mut document = String::new();
+    let mut page_url = String::new();
+    let mut control_generation = String::new();
     let mut pointer = session.lock().await.pointer.subscribe();
     pointer.mark_changed();
     let mut socket: Option<Socket> = None;
@@ -581,6 +682,7 @@ async fn screencast(
     loop {
         tokio::select! {
             _ = pointer.changed() => {
+                refresh.reset_immediately();
                 let mut current = pointer.borrow_and_update().clone();
                 if let Some(click) = current.as_mut().and_then(|pointer| pointer.click.as_mut()) {
                     click.age = click.at.elapsed().as_millis();
@@ -588,30 +690,38 @@ async fn screencast(
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(json!({"cursor":current}).to_string().into()))).await??;
             }
             _ = refresh.tick() => {
-                let (info, port, selected) = {
+                let (info, port, selected, control) = {
                     let mut session = session.lock().await;
                     ensure!(!session.closed, "Browser session ended");
                     let mut info = serde_json::to_value(&session.record.info)?;
                     let live = session.live(state.profile(&id)).await?;
                     info.as_object_mut().unwrap().extend(live.metadata().await?.as_object().unwrap().clone());
-                    (info, live.port, live.target.clone())
+                    let (port, selected) = (live.port, live.target.clone());
+                    info["context"] = serde_json::to_value(session.context(state.profile(&id)).await?)?;
+                    let control = session.control_generation.clone();
+                    (info, port, selected, control)
                 };
                 let next = json!({"info":info}).to_string();
                 if next != metadata {
                     tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(next.clone().into()))).await??;
                     metadata = next;
                 }
-                if selected != target {
+                if selected != target || control != control_generation {
                     let tabs: Vec<Value> = reqwest::Client::new()
                         .get(format!("http://127.0.0.1:{port}/json/list"))
                         .timeout(Duration::from_secs(5)).send().await?.json().await?;
                     let tab = tabs.iter().find(|tab| tab["id"] == selected).context("No such tab")?;
                     let (mut next, _) = connect_async(tab["webSocketDebuggerUrl"].as_str().context("Missing tab socket")?).await?;
+                    cdp(&mut next, &mut sequence, "Page.enable", json!({})).await?;
+                    let tree = cdp(&mut next, &mut sequence, "Page.getFrameTree", json!({})).await?;
+                    document = tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
+                    page_url = frame_url(&tree["frameTree"]["frame"]);
                     // Background tabs can stop painting; stream the selected tab in front.
                     send_cdp(&mut next, &mut sequence, "Page.bringToFront", json!({})).await?;
                     send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":WIDTH,"maxHeight":HEIGHT,"everyNthFrame":1})).await?;
                     socket = Some(next);
                     target = selected;
+                    control_generation = control;
                     pending = false;
                     latest = None;
                 }
@@ -620,6 +730,31 @@ async fn screencast(
                 match message {
                     Some(Ok(ViewerMessage::Text(text))) if text == "ack" => {
                         pending = false;
+                    }
+                    Some(Ok(ViewerMessage::Text(text))) => {
+                        let result = async {
+                            let input: ViewerInput = serde_json::from_str(&text)?;
+                            let mut session = session.lock().await;
+                            match input {
+                                ViewerInput::Authenticate { controller } => {
+                                    session.owner(&controller)?;
+                                    authenticated = true;
+                                    Ok(json!({"authenticated":true}))
+                                }
+                                ViewerInput::Input { id: receipt, context, input } => {
+                                    ensure!(authenticated, "Browser owner authorization required");
+                                    let result = viewer_input(&mut session, state.profile(&id), owner, context, input).await;
+                                    Ok(json!({"receipt":{"id":receipt,"error":result.err().map(|error|error.to_string())}}))
+                                }
+                                ViewerInput::Release => {
+                                    ensure!(authenticated, "Browser owner authorization required");
+                                    session.release_inputs(Some(owner)).await?;
+                                    Ok(json!({"released":true}))
+                                }
+                            }
+                        }.await;
+                        let reply = match result { Ok(reply) => reply, Err(error) => json!({"error":format!("{error:#}")}) };
+                        tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(reply.to_string().into()))).await??;
                     }
                     Some(Ok(ViewerMessage::Close(_))) | None => return Ok(()),
                     Some(Err(error)) => return Err(error.into()),
@@ -631,16 +766,27 @@ async fn screencast(
                 if !message.is_text() { continue; }
                 let event: Value = serde_json::from_str(message.to_text()?)?;
                 ensure!(event.get("error").is_none(), "Browser stream: {}", event["error"]);
+                if event["method"] == "Page.frameNavigated" && event["params"]["frame"].get("parentId").is_none() {
+                    document = event["params"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
+                    page_url = frame_url(&event["params"]["frame"]);
+                    session.lock().await.release_inputs(None).await?;
+                }
+                if event["method"] == "Page.navigatedWithinDocument" {
+                    page_url = event["params"]["url"].as_str().context("Missing page URL")?.to_owned();
+                    session.lock().await.release_inputs(None).await?;
+                }
                 if event["method"] != "Page.screencastFrame" { continue; }
                 let frame = event["params"]["sessionId"].as_i64().context("Missing frame receipt")?;
                 // Retain the newest state even if the viewer is still loading
                 // its previous image; a static page might never repaint again.
-                latest = Some(event["params"]["data"].as_str().context("Missing screencast image")?.to_owned());
+                latest = Some((event["params"]["data"].as_str().context("Missing screencast image")?.to_owned(), document.clone(), page_url.clone(), control_generation.clone()));
                 send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
             }
         }
         if !pending {
-            if let Some(image) = latest.take() {
+            if let Some((image, document, url, control)) = latest.take() {
+                let context = PageContext { target: target.clone(), document, url, control };
+                tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(json!({"frame":context}).to_string().into()))).await??;
                 let bytes = base64::engine::general_purpose::STANDARD.decode(image)?;
                 tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Binary(bytes.into()))).await??;
                 pending = true;
@@ -703,6 +849,8 @@ async fn isolation(
 }
 #[derive(Deserialize)]
 struct Action {
+    #[serde(default)]
+    context: Option<PageContext>,
     #[serde(flatten)]
     credentials: Credentials,
     #[serde(flatten)]
@@ -711,6 +859,12 @@ struct Action {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Input {
+    KeyDown { key: String, code: String, #[serde(default)] text: String, #[serde(default)] modifiers: u8, #[serde(default)] repeat: bool },
+    KeyUp { key: String, code: String, #[serde(default)] modifiers: u8 },
+    PointerDown { x: f64, y: f64, button: String, buttons: u8, #[serde(default)] modifiers: u8, #[serde(rename="clickCount", default="single_click")] click_count: u8 },
+    PointerUp { x: f64, y: f64, button: String, buttons: u8, #[serde(default)] modifiers: u8, #[serde(rename="clickCount", default="single_click")] click_count: u8 },
+    PointerMove { x: f64, y: f64, buttons: u8, #[serde(default)] modifiers: u8 },
+
     NewTab,
     SelectTab {
         target: String,
@@ -767,14 +921,19 @@ async fn action(
             .then_some(())
             .context("Take control before interacting")?;
     }
+    if !body.credentials.controller.is_empty() || body.context.is_some() {
+        let context = body.context.context("Include the displayed page context with human input")?;
+        (session.context(state.profile(&id)).await? == context).then_some(()).context("Page changed; wait for the current view")?;
+    }
     let pointer = match &body.input {
         Input::Click { x, y } | Input::Move { x, y } | Input::Scroll { x, y, .. }
             if body.credentials.controller.is_empty() => Some((*x, *y, matches!(&body.input, Input::Click { .. }))),
         _ => None,
     };
     let clear_pointer = matches!(&body.input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload);
-    let live = session.live(state.profile(&id)).await?;
-    perform(live, body.input).await?;
+    if clear_pointer { session.release_inputs(None).await?; }
+    let owner = if body.credentials.controller.is_empty() { "agent" } else { "http" };
+    apply_input(&mut session, state.profile(&id), owner, body.input).await?;
     if let Some((x, y, click)) = pointer {
         session.pointer_sequence += 1;
         let click = if click {
@@ -789,8 +948,35 @@ async fn action(
     }
     Ok(Json(json!({"ok":true})))
 }
+fn key_code(key: &str) -> u32 {
+    match key {
+        "Backspace" => 8, "Tab" => 9, "Enter" => 13, "Shift" => 16,
+        "Control" => 17, "Alt" => 18, "Escape" => 27, " " => 32,
+        "PageUp" => 33, "PageDown" => 34, "End" => 35, "Home" => 36,
+        "ArrowLeft" => 37, "ArrowUp" => 38, "ArrowRight" => 39, "ArrowDown" => 40,
+        "Insert" => 45, "Delete" => 46, "Meta" => 91,
+        _ if key.len() == 1 => key.to_ascii_uppercase().as_bytes()[0] as u32,
+        _ => key.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)).map_or(0, |n| 111 + n),
+    }
+}
+fn single_click() -> u8 { 1 }
 async fn perform(live: &mut Live, input: Input) -> Result<()> {
     match input {
+        Input::KeyDown { key, code, text, modifiers, repeat } => {
+            live.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":key,"code":code,"text":text,"modifiers":modifiers,"autoRepeat":repeat,"windowsVirtualKeyCode":key_code(&key)})).await?;
+        }
+        Input::KeyUp { key, code, modifiers } => {
+            live.call("Input.dispatchKeyEvent", json!({"type":"keyUp","key":key,"code":code,"modifiers":modifiers,"windowsVirtualKeyCode":key_code(&key)})).await?;
+        }
+        Input::PointerDown { x, y, button, buttons, modifiers, click_count } => {
+            live.call("Input.dispatchMouseEvent", json!({"type":"mousePressed","x":x,"y":y,"button":button,"buttons":buttons,"modifiers":modifiers,"clickCount":click_count})).await?;
+        }
+        Input::PointerUp { x, y, button, buttons, modifiers, click_count } => {
+            live.call("Input.dispatchMouseEvent", json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":buttons,"modifiers":modifiers,"clickCount":click_count})).await?;
+        }
+        Input::PointerMove { x, y, buttons, modifiers } => {
+            live.call("Input.dispatchMouseEvent", json!({"type":"mouseMoved","x":x,"y":y,"buttons":buttons,"modifiers":modifiers})).await?;
+        }
         Input::NewTab => {
             let result = live
                 .call("Target.createTarget", json!({"url":"about:blank"}))
@@ -858,24 +1044,7 @@ async fn perform(live: &mut Live, input: Input) -> Result<()> {
             live.call("Input.insertText", json!({"text":text})).await?;
         }
         Input::Key { key, modifiers } => {
-            let code = match key.as_str() {
-                "Backspace" => 8,
-                "Tab" => 9,
-                "Enter" => 13,
-                "Escape" => 27,
-                " " => 32,
-                "PageUp" => 33,
-                "PageDown" => 34,
-                "End" => 35,
-                "Home" => 36,
-                "ArrowLeft" => 37,
-                "ArrowUp" => 38,
-                "ArrowRight" => 39,
-                "ArrowDown" => 40,
-                "Delete" => 46,
-                _ if key.len() == 1 => key.to_ascii_uppercase().as_bytes()[0] as u32,
-                _ => anyhow::bail!("Unsupported key"),
-            };
+            let code = key_code(&key);
             for kind in ["keyDown", "keyUp"] {
                 live.call("Input.dispatchKeyEvent", json!({"type":kind,"key":key,"windowsVirtualKeyCode":code,"modifiers":modifiers,"text":if key == "Enter" { "\r" } else { "" }})).await?;
             }

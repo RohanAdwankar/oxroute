@@ -69,7 +69,12 @@ proxy.on('upgrade', (req, socket, head) => {
 const base = `http://127.0.0.1:${await listen(proxy)}`;
 const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
-  res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222;min-height:1600px}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a><p id="scroll-status">Scroll: 0</p><script>addEventListener("scroll",()=>document.querySelector("#scroll-status").textContent="Scroll: "+Math.round(scrollY))</script>`);
+  res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222;min-height:1600px}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a><p id="scroll-status">Scroll: 0</p><script>addEventListener("scroll",()=>document.querySelector("#scroll-status").textContent="Scroll: "+Math.round(scrollY))</script><p id="input-state"></p><script>
+const held=new Set();let dragging=false,startX=0,drag=0,releaseX=0;
+const show=()=>document.querySelector('#input-state').textContent='Held:'+Array.from(held).join(',')+' Buttons:'+(dragging?1:0)+' Drag:'+drag+' Release:'+releaseX;
+addEventListener('keydown',e=>{held.add(e.key);show()});addEventListener('keyup',e=>{held.delete(e.key);show()});
+addEventListener('pointerdown',e=>{dragging=true;startX=e.clientX;show()});addEventListener('pointermove',e=>{if(dragging){drag=Math.round(e.clientX-startX);show()}});addEventListener('pointerup',e=>{dragging=false;releaseX=Math.round(e.clientX);show()});show();
+</script>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -88,8 +93,18 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   const frameRequests = [];
   let streamedFrames = 0;
+  const sentInputs = [], receipts = [];
+  await page.addInitScript(() => {
+    const NativeSocket = window.WebSocket;
+    window.WebSocket = class extends NativeSocket {
+      constructor(...args) { super(...args); if (String(args[0]).endsWith('/stream')) window.fixtureViewer = this; }
+    };
+  });
   page.on('request', request => { if (request.url().endsWith('/frame')) frameRequests.push(request.url()); });
-  page.on('websocket', socket => { if (socket.url().endsWith('/stream')) socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; }); });
+  page.on('websocket', socket => { if (socket.url().endsWith('/stream')) {
+    socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; else { try { const message = JSON.parse(event.payload); if (message.receipt) receipts.push(message.receipt); } catch {} } });
+    socket.on('framesent', event => { try { const message = JSON.parse(event.payload); if (message.type === 'input') sentInputs.push(message); } catch {} });
+  } });
   await page.goto(`${base}/?agent=${agent.id}`);
   await page.getByLabel('Choose visible agents', { exact: true }).click();
   await page.getByRole('button', { name: 'New browser', exact: true }).click();
@@ -158,11 +173,12 @@ try {
   const cursor = pane.locator('[data-agent-cursor]');
   await act({ action: 'move', x: 320, y: 240 });
   await cursor.waitFor();
-  assert.equal(await cursor.evaluate(node => node.style.left), '25%');
+  await until(async () => await cursor.evaluate(node => node.style.left) === '25%');
   assert.equal(await cursor.evaluate(node => node.style.top), '30%');
   await act({ action: 'click', x: 160, y: 255 });
   await act({ action: 'move', x: 320, y: 240 });
   await pane.locator('[data-agent-click]').waitFor();
+  await until(async () => await cursor.evaluate(node => node.style.left) === '25%');
   assert.equal(await pane.locator('[data-agent-click]').evaluate(node => node.style.left), '12.5%', 'Click retains its own location after pointer movement');
   await pane.getByLabel('Browser view zoom', { exact: true }).selectOption('1');
   const cursorBox = await cursor.boundingBox();
@@ -195,6 +211,42 @@ try {
   await page.keyboard.type('Human edit');
   await until(async () => (await text()).includes('Human edit'));
   assert.ok(!(await text()).includes('blocked agent'));
+  // Real press/release events preserve held keys and drag state until release.
+  await screen.focus();
+  await page.keyboard.down('ArrowRight');
+  await until(async () => (await text()).includes('Held:ArrowRight'));
+  await pause(100);
+  assert.ok((await text()).includes('Held:ArrowRight'));
+  await page.keyboard.up('ArrowRight');
+  await until(async () => !(await text()).includes('Held:ArrowRight'));
+  await page.keyboard.down('Shift');
+  await page.keyboard.down('ArrowLeft');
+  await until(async () => (await text()).includes('Held:Shift,ArrowLeft'));
+  await page.keyboard.up('ArrowLeft'); await page.keyboard.up('Shift');
+  const dragBox = await screen.boundingBox();
+  await page.mouse.move(dragBox.x + 500 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
+  await page.mouse.down();
+  await until(async () => (await text()).includes('Buttons:1'));
+  await page.mouse.move(dragBox.x + 680 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800, { steps: 6 });
+  await page.mouse.up();
+  await until(async () => (await text()).includes('Buttons:0 Drag:180'));
+  await screen.focus(); await page.keyboard.down('Shift');
+  await until(async () => (await text()).includes('Held:Shift'));
+  await pane.getByLabel('Browser address').focus();
+  await until(async () => !(await text()).includes('Held:Shift'));
+  await page.keyboard.up('Shift');
+  const cleanupBox = await screen.boundingBox();
+  await page.mouse.move(cleanupBox.x + 500 * cleanupBox.width / 1280, cleanupBox.y + 600 * cleanupBox.height / 800);
+  await page.mouse.down();
+  await page.mouse.move(cleanupBox.x + 620 * cleanupBox.width / 1280, cleanupBox.y + 600 * cleanupBox.height / 800, { steps: 4 });
+  await screen.focus(); await page.keyboard.down('Alt');
+  await until(async () => (await text()).includes('Held:Alt'));
+  const disconnectedImage = await pane.getByAltText('Shared browser screen').getAttribute('src');
+  await page.evaluate(() => window.fixtureViewer.close());
+  await until(async () => !(await text()).includes('Held:Alt') && (await text()).includes('Buttons:0 Drag:120 Release:620'));
+  await pane.getByText('You have control', { exact: true }).waitFor();
+  await until(async () => await pane.getByAltText('Shared browser screen').evaluate((image, previous) => image.complete && image.src !== previous, disconnectedImage));
+  await page.keyboard.up('Alt'); await page.mouse.up();
   // View magnification keeps remote coordinates stable while the pane is panned.
   const viewZoom = pane.getByLabel('Browser view zoom', { exact: true });
   const scroller = pane.locator('[data-browser-scroll]');
@@ -244,10 +296,27 @@ try {
     await page.evaluate(() => { document.body.style.zoom = ''; });
     await page.setViewportSize({ width: 1440, height: 960 });
   }
+  const staleInput = sentInputs.at(-1);
+  assert.ok(staleInput?.context?.document && staleInput.context.control && staleInput.context.target);
+  const rejectedPacket = async context => {
+    const id = 100000 + receipts.length;
+    await page.evaluate(packet => window.fixtureViewer.send(JSON.stringify(packet)), { type: 'input', id, context, action: 'type', text: 'stale input' });
+    await until(() => receipts.some(receipt => receipt.id === id));
+    assert.ok(receipts.find(receipt => receipt.id === id).error);
+    assert.ok(!(await text()).includes('stale input'));
+  };
+  await rejectedPacket({ ...staleInput.context, document: 'previous-document' });
+  await rejectedPacket({ ...staleInput.context, target: 'previous-tab' });
   const previousTurns = turns.length;
   await pane.getByRole('button', { name: 'Resume agent', exact: true }).click();
   await pane.getByText('Agent has control', { exact: true }).waitFor();
   await until(() => turns.length > previousTurns);
+  await rejectedPacket(staleInput.context);
+  await pane.getByRole('button', { name: 'Take control', exact: true }).click();
+  await pane.getByText('You have control', { exact: true }).waitFor();
+  await rejectedPacket(staleInput.context);
+  await pane.getByRole('button', { name: 'Resume agent', exact: true }).click();
+  await pane.getByText('Agent has control', { exact: true }).waitFor();
   await act({ action: 'key', key: 'Tab' });
   await act({ action: 'key', key: 'Enter' });
   await until(async () => (await text()).includes('Saved: Human edit'));
