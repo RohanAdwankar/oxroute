@@ -14,13 +14,28 @@ const until=async(check,label)=>{for(let n=0;n<400;n++){if(await check())return;
 const listen=s=>new Promise(done=>s.listen(0,'127.0.0.1',()=>done(s.address().port)));
 await mkdir(resolve('.tmp'),{recursive:true});const root=await mkdtemp(resolve('.tmp/search-runtime-'));
 const transport=createServer(),rpc=new WebSocketServer({server:transport}),rpcPort=await listen(transport);
-rpc.on('connection',socket=>socket.on('message',raw=>{const {id,method}=JSON.parse(raw);if(id!==undefined)socket.send(JSON.stringify({id,result:method==='thread/start'?{thread:{id:crypto.randomUUID()}}:{}}));}));
+const activeTurns=new Set();
+rpc.on('connection',socket=>socket.on('message',raw=>{
+ const {id,method,params={}}=JSON.parse(raw);if(id===undefined)return;let result={};
+ if(method==='thread/start')result={thread:{id:crypto.randomUUID()}};
+ if(method==='turn/start'){
+  const turn={id:crypto.randomUUID(),status:'inProgress',items:[]};result={turn};activeTurns.add(turn.id);
+  setTimeout(()=>{turn.status='completed';turn.items=[{id:crypto.randomUUID(),type:'agentMessage',text:'Local fixture completed.',phase:'final_answer'}];if(socket.readyState===1){for(const item of turn.items)socket.send(JSON.stringify({method:'item/completed',params:{threadId:params.threadId,item}}));socket.send(JSON.stringify({method:'turn/completed',params:{threadId:params.threadId,turn}}));}activeTurns.delete(turn.id);},15);
+ }
+ socket.send(JSON.stringify({id,result}));
+}));
 const reserve=createServer(),port=await listen(reserve);await new Promise(done=>reserve.close(done));
 const base=`http://127.0.0.1:${port}`,database=join(root,'state.sqlite3'),config=join(root,'config.toml');
 await writeFile(config,`owner="fixture"\nlisten="127.0.0.1:${port}"\nworkspace=${JSON.stringify(root)}\n[limits]\nmin_free_bytes=0\n[paths]\ndatabase=${JSON.stringify(database)}\nartifacts=${JSON.stringify(join(root,'artifacts'))}\nattachments=${JSON.stringify(join(root,'attachments'))}\n`);
 let daemon,logs='';
 const start=async()=>{const at=performance.now();daemon=spawn(process.env.TEST_DAEMON,[],{env:{PATH:process.env.PATH,HOME:root,LANG:'C.UTF-8',OXROUTE_LOG:'warn,oxroute_core::store=debug',CODEX_HOME:join(root,'codex'),OXROUTE_CONFIG:config,OXROUTE_CODEX_URL:`ws://127.0.0.1:${rpcPort}`,OXROUTE_CODEX_CLI:'/bin/false'},stdio:['ignore','pipe','pipe']});daemon.stdout.on('data',d=>logs+=d);daemon.stderr.on('data',d=>logs+=d);await until(async()=>{try{return(await fetch(base+'/api/health')).ok;}catch{return false;}},'Private daemon did not start');return performance.now()-at;};
-const stop=async()=>{if(!daemon||daemon.exitCode!==null)return;daemon.kill('SIGTERM');await new Promise(done=>daemon.once('exit',done));};
+const stop=async()=>{
+ if(!daemon||daemon.exitCode!==null||daemon.signalCode!==null)return;
+ await until(()=>activeTurns.size===0,'Local runtime turns did not complete');
+ const exited=new Promise(done=>daemon.once('exit',done));let timer;
+ daemon.kill('SIGTERM');await Promise.race([exited,new Promise(done=>timer=setTimeout(done,5000))]);clearTimeout(timer);
+ if(daemon.exitCode===null&&daemon.signalCode===null){daemon.kill('SIGKILL');await exited;assert.fail('Private daemon did not shut down after completed fixture turns');}
+};
 const api=async(path,body)=>{const r=await fetch(base+path,body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});assert.equal(r.status,200);return r.json();};
 const proxy=createServer((req,res)=>{proxyRequest(req,res,parse((req.url.startsWith('/api/')&&req.url!=='/api/version'?base:process.env.TEST_URL??base)+req.url,true)).catch(()=>res.destroy());});
 try{
