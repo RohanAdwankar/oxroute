@@ -7,6 +7,7 @@ const base=process.env.TEST_URL||'http://127.0.0.1:3939';
 const ready=await fetch(base+'/api/version');assert.ok(ready.ok,'A prepared production frontend is required');const {version}=await ready.json();assert.equal(typeof version,'string');assert.ok(version);
 const agent={id:'context-owner',name:'Source investigation',backend:'codex',model:'fixture',status:'complete',updatedAt:1};
 const tasks=['Review the retained measurements','Check deployment boundaries','Unassigned follow-up','Retain original requirements','Confirm the dependency'].map((text,index)=>({id:'task_fixture_'+index,text,status:['blocked','waiting_for_human','incomplete','done','incomplete'][index],agentId:index===2?'':agent.id,parentTaskId:index===0?'task_fixture_3':'',blockedByTaskId:index===0?'task_fixture_4':'',createdAt:1,updatedAt:10+index,images:index===0?['fixture-diagram.svg']:[]}));
+tasks.push({...tasks[4],id:'task_fixture_5',text:'',images:['fixture-diagram.svg']});
 const notes=[{id:'note_fixture',taskId:tasks[0].id,text:'Retain the source assumption and compare λ values.',agentId:'',at:7}];
 const timeline=Array.from({length:24},(_,index)=>({id:index+1,agentId:agent.id,kind:'said',text:'Retained context '+index,at:index+1,detail:'',output:'',origin:''}));
 timeline.push({id:25,agentId:agent.id,kind:'said',text:`[Task context](#task/${tasks[0].id}) and [Unassigned context](#task/${tasks[2].id})`,at:25,detail:'',output:'',origin:''});
@@ -49,6 +50,7 @@ try{
   await drag(0);assert.equal(await cards.count(),2,'An unchanged task snapshot is not duplicated');
   await panel.locator('[data-transcript]').getByRole('button',{name:'Task '+tasks[0].text,exact:true}).dragTo(composer);assert.equal(await cards.count(),2,'Inline and sidebar drags retain identical available metadata');
   await drag(3);await cards.last().getByText('Status: Done, for review',{exact:false}).waitFor();await cards.last().getByRole('button',{name:'Remove task context'}).click();
+  await drag(5);await cards.last().getByText('Task attachments',{exact:true}).waitFor();await cards.last().getByText('Attachment: fixture-diagram.svg',{exact:false}).waitFor();await cards.last().getByRole('button',{name:'Remove task context'}).click();
   assert.equal(await composer.inputValue(),'Retained typed draft');assert.equal(page.url(),url);assert.deepEqual(mutations,[]);assert.equal(JSON.stringify({tasks,notes}),before);
   assert.equal(await cards.first().getByRole('link',{name:'Open task conversation'}).getAttribute('href'),'?agent='+agent.id);
   await cards.first().getByRole('button',{name:'Remove task context'}).click();assert.equal(await cards.count(),1);await drag(0);
