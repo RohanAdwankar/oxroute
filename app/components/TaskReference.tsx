@@ -29,9 +29,9 @@ export function TaskReference({ id, open }: { id: string; open: () => void }) {
     finally{setPending(false);}
   };
   return <span onKeyDown={event => { if (["Enter", " ", "Tab"].includes(event.key)) event.stopPropagation(); }} data-task-reference={id} data-task-card={actions.embedded?id:undefined} className="inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 bg-band px-1.5 py-0.5 align-baseline text-[0.9em]">
-    <button type="button" draggable data-task-drag={task.id} onDragStart={event=>startTaskDrag(event,task,actions.contextFor(task))} aria-label={`Task ${task.text}`} title="Open task" onClick={event => { event.stopPropagation(); open(); }}
+    <button type="button" draggable data-task-drag={task.id} onDragStart={event=>startTaskDrag(event,task,actions.contextFor(task))} aria-label={`Task ${task.text||"attachments"}`} title="Open task" onClick={event => { event.stopPropagation(); open(); }}
       className="inline-flex min-w-0 cursor-pointer items-center gap-1 text-left text-ink hover:text-mid">
-      <Icon name="tasks" size={12} />{task.text}
+      <Icon name="tasks" size={12} />{task.text||"Task attachments"}
     </button>
     <span className="text-[11px] text-mid">{task.status === "done" ? "For review" : task.status.replaceAll("_", " ")}</span>
     <TaskApproval task={task} busy={actions.busy(id)||pending} approve={() => actions.approve(task)} approveAll={actions.tasks.some(child => child.parentTaskId === id) ? () => actions.approveAll(task) : undefined} correct={() => actions.embedded?setEditing(value=>!value):actions.correct(task)} />

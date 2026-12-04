@@ -277,7 +277,7 @@ export const TaskPanel = memo(function TaskPanel({
           title={task.agentId ? `Open ${names.get(task.agentId) ?? "the session"}` : "Edit"}
           className="block w-full cursor-pointer text-left text-[13px] leading-[1.45] text-ink"
         >
-          {task.text}
+          {task.text||"Task attachments"}
         </button>
       )}
       {advice && <p data-task-next-action className="mt-1 text-[11px] leading-[1.4] text-mid" title={advice.reason}>
