@@ -44,20 +44,20 @@ class FrontendActivation(unittest.TestCase):
                 (state / "pending-deployment.json").write_text(json.dumps(request))
                 scripts = {
                     "systemctl": '#!/bin/bash\nif [[ "$*" == *show* ]]; then printf "MainPID=101\\nMainPID=202\\n"; else echo "$*" >> "$HOME/events"; fi\n',
-                    "curl": '#!/bin/bash\nif [[ "$*" == *-X* && "$SCENARIO" == handoff-failure && ! -e "$HOME/failed-once" ]]; then touch "$HOME/failed-once"; exit 22; fi\nif [[ "$*" == *-X* ]]; then echo "$*" >> "$HOME/handoffs"; fi\nif [[ "$*" == *api/version* ]]; then version=$(cat "$HOME/.local/share/oxroute/web/.next/BUILD_ID"); if [[ "$SCENARIO" == frontend-failure && "$version" == candidate ]]; then version=wrong; fi; printf \'{"version":"%s"}\\n\' "$version"; else echo \'{"healthy":true}\'; fi\n',
+                    "curl": '#!/bin/bash\necho "$*" >> "$HOME/requests"\nif [[ "$*" == *-X* && "$SCENARIO" == handoff-failure && ! -e "$HOME/failed-once" ]]; then touch "$HOME/failed-once"; exit 22; fi\nif [[ "$*" == *-X* ]]; then echo "$*" >> "$HOME/handoffs"; fi\nif [[ "$*" == *api/version* ]]; then version=$(cat "$HOME/.local/share/oxroute/web/.next/BUILD_ID"); if [[ "$SCENARIO" == frontend-failure && "$version" == candidate ]]; then version=wrong; fi; printf \'{"version":"%s"}\\n\' "$version"; else echo \'{"healthy":true}\'; fi\n',
                 }
                 scripts["mv"] = '#!/bin/bash\nif [[ "$*" == *deployed.json.next* && "$SCENARIO" == metadata-failure && ! -e "$HOME/failed-once" ]]; then touch "$HOME/failed-once"; exit 1; fi\nexec /usr/bin/mv "$@"\n'
                 for name, content in scripts.items():
                     path = commands / name
                     path.write_text(content)
                     path.chmod(0o755)
-                result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario}, capture_output=True, text=True)
+                result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
                 if scenario in ("handoff-failure", "metadata-failure"):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertTrue((state / "pending-deployment.json").exists())
                     self.assertEqual((share / "web").resolve(), release / "web")
                     self.assertFalse((state / "deployed.json").exists())
-                    result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario}, capture_output=True, text=True)
+                    result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, {"success": 0, "backend-change": 75, "frontend-failure": 1, "handoff-failure": 0, "metadata-failure": 0}[scenario], result.stderr)
                 active = (share / "web").resolve()
                 self.assertEqual(active, release / "web" if scenario in ("success", "handoff-failure", "metadata-failure") else root / "previous")
@@ -67,6 +67,8 @@ class FrontendActivation(unittest.TestCase):
                 if scenario in ("success", "handoff-failure", "metadata-failure"):
                     saved = json.loads((state / "deployed.json").read_text())
                     self.assertEqual(saved["activation"], "frontend")
+                    self.assertEqual(saved["previousWebVersion"], "previous")
+                    self.assertIn("http://fixture.invalid:8787/api/health", (root / "requests").read_text())
                     handoffs = (root / "handoffs").read_text()
                     for value in ("finished-outcome", '"status":"done"', "retained-follow-up", '"status":"incomplete"', "Retained outcome"):
                         self.assertIn(value, handoffs)

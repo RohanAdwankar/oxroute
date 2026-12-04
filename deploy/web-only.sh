@@ -45,7 +45,10 @@ restore() {
   printf '%s\n' 'Frontend activation failed; previous UI restored.' >&2
   exit 1
 }
+activation=$state/frontend-activation.json
 if test "$current" != "$version"; then
+jq -n --arg version "$version" --arg previous "$current" --arg backend "$backend" '{version:$version,previousWebVersion:$previous,retainedBackendProcesses:$backend}' > "$activation.next"
+mv -Tf "$activation.next" "$activation"
 ln -s "$release/web" "$next"
 trap restore ERR
 mv -Tf "$next" "$web"
@@ -53,9 +56,12 @@ systemctl --user restart oxroute-web.service
 observed=$(curl --retry 30 --retry-max-time 60 --max-time 5 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3939/api/version | jq -er .version)
 test "$observed" = "$version"
 test "$(systemctl --user show oxroute.service oxroute-codex.service -p MainPID)" = "$backend"
-curl -fsS --max-time 10 http://127.0.0.1:8787/api/health >/dev/null
+curl -fsS --max-time 10 "$api/api/health" >/dev/null
 trap - ERR
 fi
+test "$(jq -er .version "$activation")" = "$version"
+test "$(jq -er .retainedBackendProcesses "$activation")" = "$backend"
+current=$(jq -er .previousWebVersion "$activation")
 # Keep the request durable until bookkeeping succeeds. A retry of an already
 # active version completes its handoff without restarting any service.
 jq -c '.workstreams[]?' "$request" | while IFS= read -r item; do
