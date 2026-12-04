@@ -494,7 +494,16 @@ async fn search(
     State(hub): Hubs,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<Vec<oxroute_core::SearchGroup>>, Failed> {
-    Ok(Json(hub.search(&query.q, SEARCH_LIMIT)?))
+    struct CancelOnDrop(oxroute_core::store::SearchCancellation);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) { self.0.cancel(); }
+    }
+    let cancellation = oxroute_core::store::SearchCancellation::default();
+    let _guard = CancelOnDrop(cancellation.clone());
+    let results = tokio::task::spawn_blocking(move || {
+        hub.store.search_cancellable(&query.q, SEARCH_LIMIT, &cancellation)
+    }).await.map_err(anyhow::Error::from)??;
+    Ok(Json(results))
 }
 
 async fn recent_messages(State(hub): Hubs, Path(id): Path<String>) -> Result<Json<Vec<oxroute_core::model::Entry>>, Failed> {

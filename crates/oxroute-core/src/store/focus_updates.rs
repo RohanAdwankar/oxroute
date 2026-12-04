@@ -60,7 +60,8 @@ impl Store {
 
     pub fn focus_publication_sources(&self,entry:i64)->Result<HashMap<String,i64>> {
         self.read(|c| {
-            let mut q=c.prepare("SELECT e.agent_id,MAX(e.id) FROM focus_updates u JOIN json_each(u.payload,'$.evidenceEntryIds') evidence JOIN entries e ON e.id=evidence.value AND e.agent_id=u.source_agent AND e.kind='said' WHERE u.entry_id=?1 GROUP BY e.agent_id")?;
+            // Resolve the bounded evidence IDs before reading source history.
+            let mut q=c.prepare("SELECT e.agent_id,MAX(e.id) FROM focus_updates u CROSS JOIN json_each(u.payload,'$.evidenceEntryIds') evidence CROSS JOIN entries e WHERE u.entry_id=?1 AND e.id=evidence.value AND e.agent_id=u.source_agent AND e.kind='said' GROUP BY e.agent_id")?;
             let rows=q.query_map([entry],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
             Ok(rows)
         })
@@ -250,6 +251,8 @@ mod tests {
             let mut bad=u.clone();bad.evidence_entry_ids=vec![add(&store,origin,EntryKind::Said)];reject(bad);
             let count=store.timeline("focus",1000).unwrap().len();
             let (receipt,entry)=store.publish_focus_update("focus",&u,now()).unwrap();assert!(entry.is_none());assert_eq!(receipt["entryId"],visible);
+            add(&store,worker,EntryKind::Said);
+            assert_eq!(store.focus_publication_sources(visible).unwrap(),HashMap::from([(worker.to_owned(),result)]),"Publication sources retain cited evidence rather than a later reply");
             let mut duplicate=u.clone();duplicate.request_id=uuid::Uuid::new_v4().to_string();assert_eq!(store.publish_focus_update("focus",&duplicate,now()).unwrap().0,receipt);
             let newer=add(&store,origin,EntryKind::You);reject(duplicate.clone());
             assert_eq!(store.publish_focus_update("focus",&u,now()).unwrap().0,receipt,"Existing exact receipts survive later context changes");

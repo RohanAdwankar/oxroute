@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
@@ -276,6 +276,34 @@ pub struct Store {
     path: PathBuf,
 }
 
+/// Cancels one search without interrupting later users of the connection.
+#[derive(Clone, Default)]
+pub struct SearchCancellation(Arc<AtomicBool>);
+
+impl SearchCancellation {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn register<'a>(&self, connection: &'a Connection) -> Result<SearchRegistration<'a>> {
+        anyhow::ensure!(!self.is_cancelled(), "search cancelled");
+        let cancellation = self.clone();
+        connection.progress_handler(1000, Some(move || cancellation.is_cancelled()));
+        Ok(SearchRegistration(connection))
+    }
+}
+
+struct SearchRegistration<'a>(&'a Connection);
+impl Drop for SearchRegistration<'_> {
+    fn drop(&mut self) {
+        self.0.progress_handler(0, None::<fn() -> bool>);
+    }
+}
+
 fn record_audit(conn: &Connection, actor: &str, text: &str, detail: &str, request: &str) -> Result<i64> {
     conn.execute("INSERT INTO entries(agent_id,at,kind,text,detail,item_id) VALUES(?1,?2,?3,?4,?5,?6)",params![actor,crate::model::now(),EntryKind::Audit.as_str(),text,detail,request])?;
     Ok(conn.last_insert_rowid())
@@ -431,6 +459,8 @@ WHERE json_extract(f.data,'$.state') IN ('resolved','no_response_needed') AND
             END;")?;
         transaction.commit()?;
     }
+    // Preserve recency order without sorting full message bodies for every query.
+    conn.execute("CREATE INDEX IF NOT EXISTS entry_search_recent ON entry_search_content (at DESC, id DESC)", [])?;
     conn.execute("DROP INDEX IF EXISTS tasks_agent", [])?;
     conn.execute(
         "CREATE INDEX tasks_agent ON tasks (agent_id, status, updated_at DESC)",
@@ -1751,6 +1781,10 @@ impl Store {
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchGroup>> {
+        self.search_cancellable(query, limit, &SearchCancellation::default())
+    }
+
+    pub fn search_cancellable(&self, query: &str, limit: usize, cancellation: &SearchCancellation) -> Result<Vec<SearchGroup>> {
         let query = query.trim();
         if query.is_empty() {
             return Ok(vec![]);
@@ -1761,7 +1795,15 @@ impl Store {
         let candidates = if phrase.is_some() {
             "s.id IN (SELECT rowid FROM entries_search WHERE entries_search MATCH ?2) AND"
         } else { "" };
-        self.read(|c| {
+        let started = std::time::Instant::now();
+        // Interactive searches must not occupy the ordinary state-read connection.
+        let reader = if self.reader.is_some() {
+            let connection = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            connection.pragma_update(None, "busy_timeout", 30_000)?;
+            Some(Mutex::new(connection))
+        } else { None };
+        let result = Self::connection(reader.as_ref().unwrap_or(&self.conn), |c| {
+            let _registration = cancellation.register(c)?;
             let mut graph: HashMap<String, HashSet<String>> = HashMap::new();
             let mut links = c.prepare(
                 "SELECT agent_id, detail FROM entries WHERE kind = 'forked-from'",
@@ -1795,7 +1837,7 @@ impl Store {
 
             let mut stmt = c.prepare(&format!(
                 "SELECT s.id, s.agent_id, a.name, s.at, s.kind, s.text, s.detail, s.origin
-                 FROM entry_search_content s JOIN agents a ON a.id = s.agent_id
+                 FROM entry_search_content s INDEXED BY entry_search_recent JOIN agents a ON a.id = s.agent_id
                  WHERE {candidates} (instr(lower(s.text), lower(?1)) > 0
                     OR instr(lower(s.detail), lower(?1)) > 0
                     OR instr(lower(s.origin), lower(?1)) > 0)
@@ -1818,6 +1860,7 @@ impl Store {
             let mut groups: Vec<SearchGroup> = vec![];
             let mut grouped: HashMap<_, usize> = HashMap::new();
             for row in rows {
+                anyhow::ensure!(!cancellation.is_cancelled(), "search cancelled");
                 let (entry_id, agent_id, agent_name, at, kind, text, detail, origin) = row?;
                 let key = (
                     family.get(&agent_id).unwrap_or(&agent_id).clone(),
@@ -1853,10 +1896,13 @@ impl Store {
             // for the session where something was said, and the words you
             // remember are the evidence for which one that is.
             // Stable sorting keeps the existing newest-first order for ties.
-            groups.sort_by_cached_key(|group| std::cmp::Reverse(Self::relevance(query, group)));
+            groups.sort_by_cached_key(|group| std::cmp::Reverse(if cancellation.is_cancelled() { 0 } else { Self::relevance(query, group) }));
+            anyhow::ensure!(!cancellation.is_cancelled(), "search cancelled");
             groups.truncate(limit);
             Ok(groups)
-        })
+        });
+        tracing::debug!(query_chars=query.chars().count(),cancelled=cancellation.is_cancelled(),elapsed_ms=started.elapsed().as_secs_f64()*1000.0,"session search finished");
+        result
     }
 
     // -- side answers waiting to be folded in ----------------------------
@@ -3287,6 +3333,51 @@ mod tests {
         verify();
         store.with(|c| { c.execute("DELETE FROM entries WHERE agent_id = 'first' AND text LIKE '%needle%'", [])?; Ok(()) }).unwrap();
         verify();
+    }
+
+    #[test]
+    fn search_reads_do_not_wait_for_ordinary_reads() {
+        let path = std::env::temp_dir().join(crate::model::new_id("search-reader"));
+        let store = Arc::new(Store::open(&path).unwrap());
+        store.save_agent(&agent("owner")).unwrap();
+        store.add_entry("owner", 1.0, EntryKind::Said, "Retained sample", "", "").unwrap();
+        let reader = store.reader.as_ref().unwrap().lock().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let searching = store.clone();
+        let worker = std::thread::spawn(move || send.send(searching.search("sample", 10).unwrap()).unwrap());
+        let result = receive.recv_timeout(std::time::Duration::from_secs(2));
+        drop(reader);
+        worker.join().unwrap();
+        assert_eq!(result.unwrap().len(), 1, "Interactive search has an independent read connection");
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn search_cancellation_is_scoped_to_its_registered_read() {
+        let cancellation = SearchCancellation::default();
+        let token = cancellation.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let connection = Connection::open_in_memory().unwrap();
+            let registration = token.register(&connection).unwrap();
+            started.send(()).unwrap();
+            resumed.recv().unwrap();
+            let query = connection.query_row("WITH RECURSIVE numbers(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM numbers WHERE n<1000000000) SELECT sum(n) FROM numbers", [], |r| r.get::<_, i64>(0));
+            drop(registration);
+            finished.send(query.unwrap_err().sqlite_error_code()).unwrap();
+            assert_eq!(connection.query_row("SELECT 7", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        });
+        ready.recv().unwrap();
+        cancellation.cancel();
+        resume.send(()).unwrap();
+        assert_eq!(result.recv_timeout(std::time::Duration::from_secs(2)).unwrap(), Some(rusqlite::ErrorCode::OperationInterrupted));
+        worker.join().unwrap();
+        let store = Store::in_memory().unwrap();
+        assert!(store.search_cancellable("sample", 10, &cancellation).is_err());
+        assert!(store.search("sample", 10).unwrap().is_empty());
     }
 
     #[test]
