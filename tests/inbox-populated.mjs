@@ -5,6 +5,9 @@ import {chromium} from 'playwright';
 import {fixtureState,fixturePresentation} from './fixture-state.mjs';
 
 export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screenshots}={}) {
+ const buildResponse=await fetch(new URL('/api/version',web));
+ assert.ok(buildResponse.ok,'Production frontend prerequisite: /api/version must return a build version');
+ const build=await buildResponse.json();assert.ok(build&&typeof build.version==='string'&&build.version.trim(),'Production frontend prerequisite: a nonempty build version is required');
  const read=async path=>{const r=await fetch(native+path);assert.ok(r.ok,`${path}: ${r.status}`);return r.json();};
  const snapshot=await read('/api/state'),seen=new Set();
  const items=[...snapshot.inbox].sort((a,b)=>Number(b.state==='waiting')-Number(a.state==='waiting')).filter(item=>{
@@ -47,15 +50,15 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
   const content=async n=>{await context.waitFor();await page.waitForFunction(expected=>document.querySelector('[aria-label="Conversation context"]')?.textContent===expected,text(details[n]));};
   const choose=async n=>{
    if(!await row(n).isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
-   await row(n).click();
+   await row(n).getByRole('button',{name:'Open Inbox item',exact:true}).click();
    assert.equal(await page.getByRole('button',{name:'Clear all inbox arrivals',exact:true}).isEnabled(),snapshot.inbox.some(item=>item.state==='waiting'),'Presentation clearing reflects pending scope without being invoked');
    if(await page.evaluate(()=>innerWidth<640))await page.getByRole('button',{name:'collapse inbox',exact:true}).click();
   };
   const inboxToggle=page.getByRole('button',{name:'Show or hide the inbox',exact:true});await inboxToggle.waitFor();
   if(await inboxToggle.getAttribute('aria-pressed')!=='true')await inboxToggle.click();
   if(items.some(item=>item.state!=='waiting'||['resolved','answered','no_response_needed'].includes(item.review?.state))){const handled=page.getByRole('button',{name:/^Handled ·/});await handled.waitFor();await handled.click();}
-  await row(0).click();await page.waitForFunction(()=>document.querySelector('[aria-label="Conversation context"]')?.textContent.includes('Loading conversation'));
-  await row(1).click();await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
+  await row(0).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="Conversation context"]')?.textContent.includes('Loading conversation'));
+  await row(1).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
   release();await page.waitForTimeout(100);await content(1);
   if(screenshots)await mkdir(screenshots,{recursive:true});
   const session=await page.context().newCDPSession(page);
