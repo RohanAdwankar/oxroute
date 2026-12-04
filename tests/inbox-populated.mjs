@@ -23,7 +23,7 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
  }
  const text=item=>item.display?.text||item.signal.text;
  assert.ok(details.every(item=>text(item).length>0),'Full source context stays accessible');
- const browser=await chromium.launch();let release,held=false,failed=false,contextReads=0,backgroundFailure=false,sourceRevision=0;
+ const browser=await chromium.launch();let release,held=false,failed=true,contextReads=0,backgroundFailure=false,sourceRevision=0;
  try{
   const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[];page.on('pageerror',error=>errors.push(String(error)));
   await page.addInitScript(()=>{window.SharedWorker=undefined;window.EventSource=class extends EventTarget{constructor(){super();window.fixtureEvents=this;}close(){}};});
@@ -36,9 +36,9 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
    const n=items.findIndex(item=>path===`/api/intake/${encodeURIComponent(item.signal.id)}`);
    if(n>=0){
     contextReads++;
-    if(backgroundFailure){backgroundFailure=false;return route.fulfill({status:503,json:{error:"Context refresh interrupted"}});}
+    if(backgroundFailure){return route.fulfill({status:503,json:{error:"Context refresh interrupted"}});}
     if(n===0&&!held){held=true;await gate;}
-    if(n===1&&!failed){failed=true;return route.fulfill({status:503,json:{error:'Source context temporarily unavailable'}});}
+    if(n===1&&failed){return route.fulfill({status:503,json:{error:'Source context temporarily unavailable'}});}
     return route.fulfill({json:details[n]});
    }
    if(path.startsWith('/api/routing-recommendations/'))return route.fulfill({json:null});
@@ -46,10 +46,12 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
   });
   await page.goto(web);
   const row=n=>page.locator('[data-inbox-item]').filter({has:page.locator(`time[datetime="${new Date((items[n].group?.latestAt??items[n].signal.at)*1000).toISOString()}"]`)}).first();
-  const context=page.getByLabel('Conversation context',{exact:true});
-  const content=async n=>{await context.waitFor();await page.waitForFunction(expected=>document.querySelector('[aria-label="Conversation context"]')?.textContent===expected,text(details[n]));};
+  await row(0).waitFor({state:'attached'});
+  const context=page.locator('[data-routing-choices]').getByLabel('Conversation context',{exact:true});
+  const content=async n=>{await context.waitFor();await page.waitForFunction(expected=>document.querySelector('[data-routing-choices] [aria-label="Conversation context"]')?.textContent===expected,text(details[n]));};
   const choose=async n=>{
-   if(!await row(n).isVisible())await page.getByRole('button',{name:'Show or hide the inbox',exact:true}).click();
+   if(await inboxToggle.getAttribute('aria-pressed')!=='true')await inboxToggle.click();
+   await page.waitForFunction(()=>{const pane=document.querySelector('[data-inbox-pane]');return pane?.dataset.paneOpen==='true'&&!pane.inert;});
    await row(n).getByRole('button',{name:'Open Inbox item',exact:true}).click();
    assert.equal(await page.getByRole('button',{name:'Clear all inbox arrivals',exact:true}).isEnabled(),snapshot.inbox.some(item=>item.state==='waiting'),'Presentation clearing reflects pending scope without being invoked');
    if(await page.evaluate(()=>innerWidth<640)){await inboxToggle.click();assert.equal(await inboxToggle.getAttribute('aria-pressed'),'false','The source pane collapses while routing stays open');}
@@ -57,8 +59,8 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
   const inboxToggle=page.getByRole('button',{name:'Show or hide the inbox',exact:true});await inboxToggle.waitFor();
   if(await inboxToggle.getAttribute('aria-pressed')!=='true')await inboxToggle.click();
   if(items.some(item=>item.state!=='waiting'||['resolved','answered','no_response_needed'].includes(item.review?.state))){const handled=page.getByRole('button',{name:/^Handled ·/});await handled.waitFor();await handled.click();}
-  await row(0).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="Conversation context"]')?.textContent.includes('Loading conversation'));
-  await row(1).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
+  await row(0).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.waitForFunction(()=>document.querySelector('[data-routing-choices] [aria-label="Conversation context"]')?.textContent.includes('Loading conversation'));
+  await row(1).getByRole('button',{name:'Open Inbox item',exact:true}).click();await page.getByRole('button',{name:'Retry conversation context',exact:true}).waitFor();failed=false;await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
   release();await page.waitForTimeout(100);await content(1);
   if(screenshots)await mkdir(screenshots,{recursive:true});
   const session=await page.context().newCDPSession(page);
@@ -75,7 +77,7 @@ export async function verifyPopulatedInbox(native,web,{allowEmpty=false,screensh
    assert.ok(contextReads>readsBefore,'Source refreshes continue while loaded context remains visible');
    assert.equal(await page.evaluate(()=>window.loadingFlashes),0,'Background snapshots retain loaded context without a loading flash');
    assert.ok(await context.evaluate(node=>Math.abs(node.scrollTop-window.contextScroll)<1),'Background refresh retains the reading position');
-   sourceRevision++;backgroundFailure=true;await page.evaluate(()=>window.fixtureEvents.onmessage({data:JSON.stringify({type:'sync'})}));await page.getByRole('button',{name:'Retry conversation context',exact:true}).waitFor();assert.ok((await context.textContent()).startsWith(text(details[1])),'A background failure retains loaded source content');await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
+   sourceRevision++;backgroundFailure=true;await page.evaluate(()=>window.fixtureEvents.onmessage({data:JSON.stringify({type:'sync'})}));await page.getByRole('button',{name:'Retry conversation context',exact:true}).waitFor();assert.ok((await context.textContent()).startsWith(text(details[1])),'A background failure retains loaded source content');backgroundFailure=false;await page.getByRole('button',{name:'Retry conversation context',exact:true}).click();await content(1);
    if(items[1].sourceUrl)assert.equal(await page.getByRole('link',{name:'Open source message',exact:true}).getAttribute('href'),items[1].sourceUrl);
    const box=await context.boundingBox(),viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
    assert.ok(box&&box.width>0&&box.height>0&&box.x>=0&&box.x+box.width<=viewport.width+.1,'Opened context fits the actual viewport');
