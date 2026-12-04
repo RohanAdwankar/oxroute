@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode, type DragEvent } from "react";
 import { flushSync } from "react-dom";
 
 import { canParent } from "../lib/tasks";
@@ -10,6 +10,7 @@ import { clock } from "../lib/format";
 import { Icon } from "./Icon";
 import { TaskApproval } from "./TaskApproval";
 import {QuoteTitle} from "./QuoteTitle";
+import {startTaskDrag,taskDragContext} from "../lib/task-context";
 
 const STATES: { value: TaskStatus; label: string }[] = [
   { value: "incomplete", label: "Incomplete" },
@@ -240,6 +241,7 @@ export const TaskPanel = memo(function TaskPanel({
       task.blockedByTaskId && graphTasks.some((other) => other.id === task.blockedByTaskId),
   );
 
+  const dragTask=(event:DragEvent,task:TaskItem)=>startTaskDrag(event,task,taskDragContext(task,tasks,notes,agents));
   const row = (task: TaskItem, at: number, depth: number) => {
     const advice = priorities?.[task.id]?.recommendation;
     const mine = notesByTask.get(task.id) ?? [];
@@ -271,6 +273,7 @@ export const TaskPanel = memo(function TaskPanel({
             setEditing(task.id);
           }}
           data-task-open
+          draggable data-task-drag={task.id} onDragStart={event=>dragTask(event,task)}
           title={task.agentId ? `Open ${names.get(task.agentId) ?? "the session"}` : "Edit"}
           className="block w-full cursor-pointer text-left text-[13px] leading-[1.45] text-ink"
         >
@@ -435,7 +438,7 @@ export const TaskPanel = memo(function TaskPanel({
           </div>}
           {decisions ? decisionItems.map((item,at)=><Row key={item.id} depth={0} selected={item.id===selectedDecision} focused={active&&at===cursor} shown={false} onContextMenu={()=>{}}>
             <div data-decision={item.id} className="min-w-0 flex-1">
-              <button type="button" data-task-open data-decision-open aria-pressed={selectedDecision===item.id} title="Open decision context" onClick={event=>{const selection=window.getSelection();if(selection?.rangeCount&&!selection.isCollapsed&&event.currentTarget.contains(selection.getRangeAt(0).commonAncestorContainer))return;onDecision?.(item.id);}} className="flex w-full cursor-pointer items-start gap-2 text-left text-[13px] leading-[1.45] text-ink"><span className="min-w-0 flex-1 select-text"><QuoteTitle text={item.title} onQuote={text=>onReply?.(item,text)}/></span><Icon name="open" size={14}/></button>
+              <button type="button" draggable={!!item.taskId&&tasks.some(task=>task.id===item.taskId)} data-task-drag={item.taskId} onDragStart={event=>{const task=tasks.find(task=>task.id===item.taskId);if(task)dragTask(event,task);}} data-task-open data-decision-open aria-pressed={selectedDecision===item.id} title="Open decision context" onClick={event=>{const selection=window.getSelection();if(selection?.rangeCount&&!selection.isCollapsed&&event.currentTarget.contains(selection.getRangeAt(0).commonAncestorContainer))return;onDecision?.(item.id);}} className="flex w-full cursor-pointer items-start gap-2 text-left text-[13px] leading-[1.45] text-ink"><span className="min-w-0 flex-1 select-text"><QuoteTitle text={item.title} onQuote={text=>onReply?.(item,text)}/></span><Icon name="open" size={14}/></button>
               <p data-task-next-action className="mt-1 text-[11px] leading-[1.4] text-mid" title={item.state.recommendation?.reason}>{item.state.recommendation?.reason} · {item.state.recommendation?.humanReason} · Unblocks {item.state.recommendation?.unblocks}{item.state.needsReview&&<> · Checking latest context</>}</p>
               <div className="mt-1 flex items-center gap-3 text-mid">
                 <button type="button" data-decision-reply aria-label="Reply" title="Reply in Focus" onClick={()=>onReply?.(item)} className="cursor-pointer p-1 hover:text-ink"><Icon name="quote" size={14}/></button>
