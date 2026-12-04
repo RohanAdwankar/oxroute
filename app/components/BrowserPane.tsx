@@ -6,6 +6,16 @@ export interface BrowserInfo { id: string; name: string; agentId: string; human:
 const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
 interface AgentCursor { x: number; y: number; click: { x: number; y: number; sequence: number; age: number } | null }
 type ViewZoom = typeof zoomLevels[number];
+function ClickIndicator({ click }: { click: NonNullable<AgentCursor["click"]> }) {
+  const [age] = useState(click.age);
+  const [visible, setVisible] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(false), Math.max(0, 600 - age));
+    return () => clearTimeout(timer);
+  }, [age]);
+  return visible && <span data-agent-click aria-hidden="true" className="pointer-events-none absolute -ml-3 -mt-3 h-6 w-6 animate-ping rounded-full border-2 border-white bg-black/30 motion-reduce:animate-none" style={{ left: `${click.x / 1280 * 100}%`, top: `${click.y / 800 * 100}%`, animationDuration: "600ms", animationDelay: `${-age}ms`, animationIterationCount: 1, animationFillMode: "forwards" }} />;
+}
+
 export async function browserApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/browsers${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
   if (!response.ok) throw new Error((await response.json()).error ?? "Browser request failed");
@@ -48,9 +58,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           const message = JSON.parse(event.data);
           if (Object.hasOwn(message, "cursor")) {
             const next: AgentCursor | null = message.cursor;
-            if (next?.click) {
-              if (next.click.age >= 600) next.click = null;
-            }
+            if (next?.click && next.click.age >= 600) next.click = null;
             setCursor(next); return;
           }
           if (message.error) { setError(message.error); return; }
@@ -162,7 +170,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {image ? <img src={image} alt="Shared browser screen" onLoad={() => { if (stream.current?.readyState === WebSocket.OPEN) stream.current.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
-        {cursor?.click && !human && <span key={cursor.click.sequence} data-agent-click aria-hidden="true" className="pointer-events-none absolute -ml-3 -mt-3 h-6 w-6 animate-ping rounded-full border-2 border-white bg-black/30 motion-reduce:hidden" style={{ left: `${cursor.click.x / 1280 * 100}%`, top: `${cursor.click.y / 800 * 100}%`, animationDuration: "600ms", animationDelay: `${-cursor.click.age}ms`, animationIterationCount: 1, animationFillMode: "forwards" }} />}
+        {cursor?.click && !human && <ClickIndicator key={cursor.click.sequence} click={cursor.click} />}
         {cursor && !human && <div data-agent-cursor aria-hidden="true" className="pointer-events-none absolute" style={{ left: `${cursor.x / 1280 * 100}%`, top: `${cursor.y / 800 * 100}%` }}>
           <svg width="18" height="24" viewBox="0 0 18 24" className="relative -left-px -top-px" fill="black" stroke="white" strokeWidth="1.5"><path d="M1 1v19l5-5 4 8 3-2-4-8h7Z" /></svg>
         </div>}

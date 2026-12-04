@@ -170,6 +170,14 @@ try {
   assert.ok(Math.abs(cursorBox.x - viewportBox.x - 320) < 1);
   if (process.env.SCREENSHOT_DIR) { await mkdir(process.env.SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'agent-cursor-click.png') }); }
   await pause(650);
+  assert.equal(await pane.locator('[data-agent-click]').count(), 0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await act({ action: 'click', x: 160, y: 255 });
+  await pane.locator('[data-agent-click]').waitFor();
+  assert.equal(await pane.locator('[data-agent-click]').evaluate(node => getComputedStyle(node).animationName), 'none', 'Reduced motion retains a static click marker');
+  await pause(650);
+  assert.equal(await pane.locator('[data-agent-click]').count(), 0, 'Reduced-motion feedback expires');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.reload();
   await cursor.waitFor();
   assert.equal(await pane.locator('[data-agent-click]').count(), 0, 'Reconnect restores position without replaying an expired click');
