@@ -92,6 +92,8 @@ and idle release flow install the client alongside the daemon.
 
 ## Review before publication
 
+Track source integration and live activation separately. A corrected revision supersedes only review findings closed by fresh evidence; retain other open gates and prior evidence. Deployment resource gates do not block independently authorized source publication.
+
 The agent commits its proposed change locally, then POSTs to
 `/api/agents/<agent-id>/reviews` with `repository` (absolute worktree root),
 `base` (existing target branch), `remote`, `title`, and `description`.
