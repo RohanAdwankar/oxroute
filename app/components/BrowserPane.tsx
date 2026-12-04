@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 export interface BrowserInfo { id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
 const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
+interface AgentCursor { x: number; y: number; click: { x: number; y: number; sequence: number; age: number } | null }
 type ViewZoom = typeof zoomLevels[number];
 export async function browserApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/browsers${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
@@ -15,6 +16,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const [info, setInfo] = useState<BrowserInfo>();
   const [url, setUrl] = useState("");
   const [image, setImage] = useState("");
+  const [cursor, setCursor] = useState<AgentCursor | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<ViewZoom>("fit");
@@ -44,6 +46,13 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
         if (!active || current !== stream.current) return;
         if (typeof event.data === "string") {
           const message = JSON.parse(event.data);
+          if (Object.hasOwn(message, "cursor")) {
+            const next: AgentCursor | null = message.cursor;
+            if (next?.click) {
+              if (next.click.age >= 600) next.click = null;
+            }
+            setCursor(next); return;
+          }
           if (message.error) { setError(message.error); return; }
           const next: BrowserInfo = message.info;
           setInfo(next);
@@ -57,6 +66,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       };
       current.onclose = () => {
         if (!active) return;
+        setCursor(null);
         setError("Browser disconnected. Reconnecting…");
         timer = setTimeout(connect, retry);
         retry = Math.min(retry * 2, 5000);
@@ -152,6 +162,10 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {image ? <img src={image} alt="Shared browser screen" onLoad={() => { if (stream.current?.readyState === WebSocket.OPEN) stream.current.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
+        {cursor?.click && !human && <span key={cursor.click.sequence} data-agent-click aria-hidden="true" className="pointer-events-none absolute -ml-3 -mt-3 h-6 w-6 animate-ping rounded-full border-2 border-white bg-black/30 motion-reduce:hidden" style={{ left: `${cursor.click.x / 1280 * 100}%`, top: `${cursor.click.y / 800 * 100}%`, animationDuration: "600ms", animationDelay: `${-cursor.click.age}ms`, animationIterationCount: 1, animationFillMode: "forwards" }} />}
+        {cursor && !human && <div data-agent-cursor aria-hidden="true" className="pointer-events-none absolute" style={{ left: `${cursor.x / 1280 * 100}%`, top: `${cursor.y / 800 * 100}%` }}>
+          <svg width="18" height="24" viewBox="0 0 18 24" className="relative -left-px -top-px" fill="black" stroke="white" strokeWidth="1.5"><path d="M1 1v19l5-5 4 8 3-2-4-8h7Z" /></svg>
+        </div>}
       </div>
     </div>
   </section>;
