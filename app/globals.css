@@ -348,3 +348,11 @@ html[data-next-action-layout="stacked"] .next-choices button span + span { margi
 /* Display equations scroll independently at narrow widths. */
 mjx-container[display="true"] { display: block; overflow-x: auto; max-width: 100%; padding-block: .25em; }
 mjx-container svg { display: inline; max-width: none; }
+
+/* Keep a conversation drop target visible beside the task source on small screens. */
+@media (max-width: 700px) {
+  [data-task-drag-layout]:has(> [data-task-pane]) { flex-direction: column; }
+  [data-task-drag-layout] > [data-task-pane] { flex: 0 0 25%; height: 25%; max-width: 100%; align-self: flex-end; }
+  [data-task-drag-layout] > [data-task-pane] > div { width: 100% !important; }
+  [data-task-drag-layout] > [aria-label="resize tasks"] { position: absolute; top: 75%; bottom: 0; right: 0; }
+}

@@ -1500,7 +1500,7 @@ export default function Home() {
         }}
       />
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div data-task-drag-layout className="relative flex min-h-0 flex-1 overflow-hidden">
         {inboxOpen ? (
           <>
             <div className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
