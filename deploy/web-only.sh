@@ -34,7 +34,6 @@ previous=$(readlink -f "$web")
 next=$web.next
 cleanup() { rm -f "$next"; }
 trap cleanup EXIT
-ln -s "$release/web" "$next"
 restore() {
   trap - ERR
   rm -f "$next"
@@ -46,6 +45,8 @@ restore() {
   printf '%s\n' 'Frontend activation failed; previous UI restored.' >&2
   exit 1
 }
+if test "$current" != "$version"; then
+ln -s "$release/web" "$next"
 trap restore ERR
 mv -Tf "$next" "$web"
 systemctl --user restart oxroute-web.service
@@ -53,11 +54,10 @@ observed=$(curl --retry 30 --retry-max-time 60 --max-time 5 --retry-delay 1 --re
 test "$observed" = "$version"
 test "$(systemctl --user show oxroute.service oxroute-codex.service -p MainPID)" = "$backend"
 curl -fsS --max-time 10 http://127.0.0.1:8787/api/health >/dev/null
-jq --arg previous "$current" --arg backend "$backend" '. + {live:true,activation:"frontend",previousWebVersion:$previous,retainedBackendProcesses:$backend}' "$request" > "$state/deployed.json.next"
-mv -Tf "$state/deployed.json.next" "$state/deployed.json"
-mv "$request" "$state/frontend-deployment-receipt.json"
 trap - ERR
-request=$state/deployed.json
+fi
+# Keep the request durable until bookkeeping succeeds. A retry of an already
+# active version completes its handoff without restarting any service.
 jq -c '.workstreams[]?' "$request" | while IFS= read -r item; do
   curl -fsS --max-time 10 -X PUT "$api/api/agents/$(jq -er .agentId <<< "$item")/workstream" -H 'Content-Type: application/json' -d "$(jq -c .brief <<< "$item")" >/dev/null
 done
@@ -70,4 +70,8 @@ for group in tasks resumeTasks; do
     curl -fsS --max-time 10 -X PUT "$api/api/tasks/$(jq -er .id <<< "$task")" -H 'Content-Type: application/json' -d "$task" >/dev/null
   done
 done
+jq --arg previous "$current" --arg backend "$backend" '. + {live:true,activation:"frontend",previousWebVersion:$previous,retainedBackendProcesses:$backend}' "$request" > "$state/deployed.json.next"
+cp "$request" "$state/frontend-deployment-receipt.json"
+mv -Tf "$state/deployed.json.next" "$state/deployed.json"
+rm "$request"
 printf '%s\n' 'Frontend activated; daemon and Codex processes retained.'
