@@ -857,7 +857,7 @@ export default function Home() {
       return false;
     }
     // The acknowledgement and event stream may arrive in either order.
-    await loadAgent(id).catch(complain);
+    void loadAgent(id).catch(error => complain(new Error(`Message saved. Conversation refresh failed: ${error instanceof Error ? error.message : String(error)}`)));
     reload();
     return true;
   };
