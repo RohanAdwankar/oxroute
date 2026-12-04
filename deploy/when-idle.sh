@@ -13,6 +13,16 @@ exec 9>"$state/deploy.lock"
 flock -n 9 || exit 0
 jq -e 'all((.tasks[]?, .resumeTasks[]?); type == "object" and (.id | type == "string" and length > 0) and (.text | type == "string" and length > 0))' "$request" >/dev/null
 idle() { curl -fsS --max-time 10 -H 'x-oxroute-task-notes: deferred' "$api/api/state" | jq -e '[.agents[] | select(.status == "working")] | length == 0' >/dev/null; }
+drain_known_turns() {
+  local report running
+  # An unreachable API drains through the daemon's configured graceful stop.
+  while report=$(curl -fsS --max-time 10 -H 'x-oxroute-task-notes: deferred' "$api/api/state"); do
+    running=$(jq -er '.agents | arrays | map(select(.status == "working")) | length' <<< "$report") || break
+    if test "$running" = 0; then return 0; fi
+    sleep 1
+  done
+  return 0
+}
 idle || exit 0
 sleep 2
 idle || exit 0
@@ -56,7 +66,7 @@ backup=$(mktemp -d "$backup_root/oxroute-deploy.XXXXXX")
 export TMPDIR=$backup
 cleanup() { rm -rf -- "$backup"; rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next" "$math.next"; }
 trap cleanup EXIT
-uv run --no-project python "$repository/deploy/database-backup.py" backup "$database" "$backup/database.sqlite3.gz"
+snapshot_ready=false
 cp -a "$binary" "$backup/oxrouted"
 if test -e "$agent_binary"; then cp -a "$agent_binary" "$backup/oxroute-agent"; fi
 if test -e "$tui_binary"; then cp -a "$tui_binary" "$backup/oxroute"; fi
@@ -71,7 +81,7 @@ task_status() {
 rollback() {
   trap - ERR
   # Keep the handoff guard present while any active turn finishes.
-  until idle; do sleep 1; done
+  drain_known_turns
   systemctl --user stop oxroute-web.service oxroute.service
   mv "$request" "$state/failed-deployment.json"
   request=$state/failed-deployment.json
@@ -99,7 +109,9 @@ rollback() {
     rm -f "$tui_binary"
   fi
   # Restore review bodies stripped by migration, without reverting other data.
-  uv run --no-project python "$repository/deploy/database-backup.py" restore-reviews "$database" "$backup/database.sqlite3.gz"
+  if test "$snapshot_ready" = true; then
+    uv run --no-project python "$repository/deploy/database-backup.py" restore-reviews "$database" "$backup/database.sqlite3.gz"
+  fi
   systemctl --user start oxroute.service oxroute-web.service
   curl --retry 300 --retry-max-time 300 --max-time 5 --retry-delay 1 --retry-connrefused -fsS "$api/api/health" >/dev/null
   # A deployment failure must not replace human decisions or task dependencies.
@@ -119,6 +131,8 @@ ln -s "$release/math" "$math.next"
 if ! idle; then exit 0; fi
 trap rollback ERR
 systemctl --user stop oxroute-web.service oxroute.service
+uv run --no-project python "$repository/deploy/database-backup.py" backup-stopped "$database" "$backup/database.sqlite3.gz"
+snapshot_ready=true
 mv -Tf "$binary.next" "$binary"
 mv -Tf "$agent_binary.next" "$agent_binary"
 mv -Tf "$tui_binary.next" "$tui_binary"
