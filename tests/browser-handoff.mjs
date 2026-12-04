@@ -155,9 +155,31 @@ try {
   assert.equal(jpeg.headers.get('content-type'), 'image/jpeg');
   assert.ok((await jpeg.arrayBuffer()).byteLength > 1000);
 
+  const cursor = pane.locator('[data-agent-cursor]');
+  await act({ action: 'move', x: 320, y: 240 });
+  await cursor.waitFor();
+  assert.equal(await cursor.evaluate(node => node.style.left), '25%');
+  assert.equal(await cursor.evaluate(node => node.style.top), '30%');
+  await act({ action: 'click', x: 160, y: 255 });
+  await act({ action: 'move', x: 320, y: 240 });
+  await pane.locator('[data-agent-click]').waitFor();
+  assert.equal(await pane.locator('[data-agent-click]').evaluate(node => node.style.left), '12.5%', 'Click retains its own location after pointer movement');
+  await pane.getByLabel('Browser view zoom', { exact: true }).selectOption('1');
+  const cursorBox = await cursor.boundingBox();
+  const viewportBox = await pane.getByRole('application', { name: 'Browser viewport' }).boundingBox();
+  assert.ok(Math.abs(cursorBox.x - viewportBox.x - 320) < 1);
+  if (process.env.SCREENSHOT_DIR) { await mkdir(process.env.SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: join(process.env.SCREENSHOT_DIR, 'agent-cursor-click.png') }); }
+  await pause(650);
+  await page.reload();
+  await cursor.waitFor();
+  assert.equal(await pane.locator('[data-agent-click]').count(), 0, 'Reconnect restores position without replaying an expired click');
+  await pane.getByLabel('Browser view zoom', { exact: true }).selectOption('fit');
   await pane.getByRole('button', { name: 'Take control', exact: true }).click();
+  await cursor.waitFor({ state: 'hidden' });
   await pane.getByText('You have control', { exact: true }).waitFor();
   await assert.rejects(() => act({ action: 'type', text: 'blocked agent' }), /Human has control/);
+  await assert.rejects(() => act({ action: 'click', x: 100, y: 100 }), /Human has control/);
+  assert.equal(await cursor.count(), 0);
   const screen = pane.getByRole('application', { name: 'Browser viewport' });
   const box = await screen.boundingBox();
   await screen.click({ position: { x: 160 * box.width / 1280, y: 255 * box.height / 800 } });
@@ -221,7 +243,11 @@ try {
   await act({ action: 'key', key: 'Tab' });
   await act({ action: 'key', key: 'Enter' });
   await until(async () => (await text()).includes('Saved: Human edit'));
+  assert.equal(await cursor.count(), 0, 'Resume does not restore an old agent cursor');
+  await act({ action: 'move', x: 450, y: 350 });
+  await cursor.waitFor();
   await act({ action: 'newTab' });
+  await cursor.waitFor({ state: 'hidden' });
   const tabs = await api(target);
   assert.equal(tabs.tabs.length, 2);
   await until(async () => (await pane.getByLabel('Browser address').inputValue()) === 'about:blank');

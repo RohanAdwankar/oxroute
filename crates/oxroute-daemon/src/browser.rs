@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use tokio::{
     process::{Child, Command},
-    sync::Mutex,
+    sync::{watch, Mutex},
 };
 use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
 
@@ -51,7 +51,24 @@ struct Live {
     target: String,
     sandbox_requested: bool,
 }
+#[derive(Clone, Serialize)]
+struct Pointer {
+    x: f64,
+    y: f64,
+    click: Option<Click>,
+}
+#[derive(Clone, Serialize)]
+struct Click {
+    x: f64,
+    y: f64,
+    sequence: u64,
+    #[serde(skip)]
+    at: std::time::Instant,
+    age: u128,
+}
 struct Session {
+    pointer: watch::Sender<Option<Pointer>>,
+    pointer_sequence: u64,
     record: Record,
     live: Option<Live>,
     closed: bool,
@@ -80,6 +97,8 @@ pub fn routes(hub: Arc<Hub>) -> Result<(Router, Arc<Browsers>)> {
                     record,
                     live: None,
                     closed: false,
+                    pointer: watch::channel(None).0,
+                    pointer_sequence: 0,
                 })),
             )
         })
@@ -457,6 +476,8 @@ async fn create(
         },
         live: None,
         closed: false,
+        pointer: watch::channel(None).0,
+        pointer_sequence: 0,
     };
     session.live(state.profile(&info.id)).await?;
     sessions.insert(info.id.clone(), Arc::new(Mutex::new(session)));
@@ -485,6 +506,7 @@ async fn control(
     session.owner(&body.controller)?;
     let resume = session.record.info.human && !body.human;
     session.record.info.human = body.human;
+    session.pointer.send_replace(None);
     let info = session.record.info.clone();
     drop(session);
     state.save().await?;
@@ -544,6 +566,8 @@ async fn screencast(
     session: Arc<Mutex<Session>>,
     id: String,
 ) -> Result<()> {
+    let mut pointer = session.lock().await.pointer.subscribe();
+    pointer.mark_changed();
     let mut socket: Option<Socket> = None;
     let mut target = String::new();
     let mut metadata = String::new();
@@ -556,6 +580,13 @@ async fn screencast(
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
+            _ = pointer.changed() => {
+                let mut current = pointer.borrow_and_update().clone();
+                if let Some(click) = current.as_mut().and_then(|pointer| pointer.click.as_mut()) {
+                    click.age = click.at.elapsed().as_millis();
+                }
+                tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(json!({"cursor":current}).to_string().into()))).await??;
+            }
             _ = refresh.tick() => {
                 let (info, port, selected) = {
                     let mut session = session.lock().await;
@@ -736,8 +767,26 @@ async fn action(
             .then_some(())
             .context("Take control before interacting")?;
     }
+    let pointer = match &body.input {
+        Input::Click { x, y } | Input::Move { x, y } | Input::Scroll { x, y, .. }
+            if body.credentials.controller.is_empty() => Some((*x, *y, matches!(&body.input, Input::Click { .. }))),
+        _ => None,
+    };
+    let clear_pointer = matches!(&body.input, Input::Navigate { .. } | Input::NewTab | Input::SelectTab { .. } | Input::CloseTab { .. } | Input::Back | Input::Forward | Input::Reload);
     let live = session.live(state.profile(&id)).await?;
     perform(live, body.input).await?;
+    if let Some((x, y, click)) = pointer {
+        session.pointer_sequence += 1;
+        let click = if click {
+            Some(Click { x, y, sequence: session.pointer_sequence, at: std::time::Instant::now(), age: 0 })
+        } else {
+            session.pointer.borrow().as_ref().and_then(|pointer| pointer.click.clone())
+        };
+        let pointer = Pointer { x, y, click };
+        session.pointer.send_replace(Some(pointer));
+    } else if clear_pointer {
+        session.pointer.send_replace(None);
+    }
     Ok(Json(json!({"ok":true})))
 }
 async fn perform(live: &mut Live, input: Input) -> Result<()> {
