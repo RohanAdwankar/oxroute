@@ -3,6 +3,7 @@
 import {useRecommendationExposure} from "../lib/recommendation-exposure";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import {api} from "../lib/api";
 import { since } from "../lib/format";
 import { Icon } from "./Icon";
 import { Markdown } from "./Markdown";
@@ -72,6 +73,17 @@ export function Fleet({
   // belongs to exactly one.
   const recommendationElement = useRef<HTMLDivElement>(null);
   useRecommendationExposure(routing?.recommendation?.recommendationId, recommendationElement);
+  const [context,setContext]=useState<{id:string;text?:string;error?:string}|null>(null);
+  const [contextRetry,setContextRetry]=useState(0);
+  const contextId=routing&&["outlook-inbox","slack-inbox"].includes(routing.signal.source)?routing.signal.id:null;
+  const contextKey=routing?.group?.key??contextId;
+  useEffect(()=>{
+    if(!contextId||routing?.display?.text)return;
+    let live=true;setContext(current=>current?.id===contextKey?{id:contextKey!,text:current.text}:{id:contextKey!});
+    api.inboxItem(contextId).then(item=>{if(live)setContext({id:contextKey!,text:item.display?.text||item.signal.text});},()=>{if(live)setContext(current=>({id:contextKey!,text:current?.id===contextKey?current.text:undefined,error:"Could not load conversation."}));});
+    return()=>{live=false;};
+  },[contextKey,routing?.contextRevision,contextRetry]);
+  const contextText=routing?.display?.text||(context?.id===contextKey?context.text:undefined);
   const [model, setModel] = useState("");
   const chosen = model || defaultModel || models[0]?.id || "";
   const [order,setOrder]=useState<string[]|null>(null);
@@ -118,6 +130,7 @@ export function Fleet({
         )}
       </div>
 
+      {routing && ["outlook-inbox", "slack-inbox"].includes(routing.signal.source) && <div aria-label="Conversation context" className="quiet-scroll min-w-0 max-h-[35vh] shrink-0 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-b border-rule px-7 py-3 text-[13px] leading-relaxed">{contextText??(context?.id===contextKey&&context.error?"":"Loading conversation…")}{context?.id===contextKey&&context.error&&<span role="alert"> {context.error} <button type="button" aria-label="Retry conversation context" title="Retry" onClick={()=>setContextRetry(value=>value+1)}><Icon name="refresh" size={14}/></button></span>}</div>}
       <div className="quiet-scroll min-h-0 flex-1 overflow-y-auto px-7 py-[26px]">
         {shown.length === 0 ? (
           <p className="max-w-[46ch] text-[13px] leading-relaxed text-faint">
