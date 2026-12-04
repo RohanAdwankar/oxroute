@@ -1,6 +1,7 @@
 """Verify UI activation and recovery preserve backend process ownership."""
 import hashlib
 import json
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -12,8 +13,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "deploy/web-only.sh"
 
 class FrontendActivation(unittest.TestCase):
     def test_activation_boundaries(self):
-        for scenario in ("success", "backend-change", "frontend-failure", "handoff-failure", "metadata-failure"):
-            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+        for scenario, separate_request in product(("success", "backend-change", "frontend-failure", "handoff-failure", "metadata-failure"), (False, True)):
+            with self.subTest(scenario=scenario, separate_request=separate_request), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 state = root / ".local/state/oxroute"
                 share = root / ".local/share/oxroute"
@@ -41,7 +42,12 @@ class FrontendActivation(unittest.TestCase):
                 request.update(repository=str(root), commit=commit, agentId="fixture-owner", tasks=[{"id": "finished-outcome", "text": "Finish outcome"}], resumeTasks=[{"id": "retained-follow-up", "text": "Continue outcome"}], workstreams=[{"agentId": "fixture-owner", "brief": {"outcome": "Retained outcome"}}])
                 for name, field in (("oxrouted", "binarySha256"), ("oxroute-agent", "agentBinarySha256"), ("oxroute", "tuiBinarySha256")):
                     request[field] = hashlib.sha256((release / "bin" / name).read_bytes()).hexdigest()
-                (state / "pending-deployment.json").write_text(json.dumps(request))
+                request_path = state / ("frontend-request.json" if separate_request else "pending-deployment.json")
+                request_path.write_text(json.dumps(request))
+                parked = b'{"release":"retained-native","resumeTasks":[{"id":"native-follow-up"}]}\n'
+                if separate_request:
+                    (state / "pending-deployment.json").write_bytes(parked)
+                request_env = {"OXROUTE_DEPLOY_REQUEST": str(request_path)} if separate_request else {}
                 scripts = {
                     "systemctl": '#!/bin/bash\nif [[ "$*" == *show* ]]; then printf "MainPID=101\\nMainPID=202\\n"; else echo "$*" >> "$HOME/events"; fi\n',
                     "curl": '#!/bin/bash\necho "$*" >> "$HOME/requests"\nif [[ "$*" == *-X* && "$SCENARIO" == handoff-failure && ! -e "$HOME/failed-once" ]]; then touch "$HOME/failed-once"; exit 22; fi\nif [[ "$*" == *-X* ]]; then echo "$*" >> "$HOME/handoffs"; fi\nif [[ "$*" == *api/version* ]]; then version=$(cat "$HOME/.local/share/oxroute/web/.next/BUILD_ID"); if [[ "$SCENARIO" == frontend-failure && "$version" == candidate ]]; then version=wrong; fi; printf \'{"version":"%s"}\\n\' "$version"; else echo \'{"healthy":true}\'; fi\n',
@@ -51,19 +57,21 @@ class FrontendActivation(unittest.TestCase):
                     path = commands / name
                     path.write_text(content)
                     path.chmod(0o755)
-                result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
+                result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, **request_env, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
                 if scenario in ("handoff-failure", "metadata-failure"):
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertTrue((state / "pending-deployment.json").exists())
+                    self.assertTrue(request_path.exists())
                     self.assertEqual((share / "web").resolve(), release / "web")
                     self.assertFalse((state / "deployed.json").exists())
-                    result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
+                    result = subprocess.run(["bash", str(SCRIPT)], env={**os.environ, **request_env, "HOME": str(root), "PATH": f"{commands}:{os.environ['PATH']}", "SCENARIO": scenario, "OXROUTE_API": "http://fixture.invalid:8787"}, capture_output=True, text=True)
                 self.assertEqual(result.returncode, {"success": 0, "backend-change": 75, "frontend-failure": 1, "handoff-failure": 0, "metadata-failure": 0}[scenario], result.stderr)
                 active = (share / "web").resolve()
                 self.assertEqual(active, release / "web" if scenario in ("success", "handoff-failure", "metadata-failure") else root / "previous")
                 events = (root / "events").read_text().splitlines() if (root / "events").exists() else []
                 self.assertEqual(events, ["--user restart oxroute-web.service"] * {"success": 1, "backend-change": 0, "frontend-failure": 2, "handoff-failure": 1, "metadata-failure": 1}[scenario])
-                self.assertEqual((state / "pending-deployment.json").exists(), scenario == "backend-change")
+                self.assertEqual(request_path.exists(), scenario == "backend-change")
+                if separate_request:
+                    self.assertEqual((state / "pending-deployment.json").read_bytes(), parked)
                 if scenario in ("success", "handoff-failure", "metadata-failure"):
                     saved = json.loads((state / "deployed.json").read_text())
                     self.assertEqual(saved["activation"], "frontend")
