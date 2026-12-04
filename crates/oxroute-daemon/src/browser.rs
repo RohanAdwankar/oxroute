@@ -2,7 +2,8 @@
 use crate::Failed;
 use anyhow::{ensure, Context, Result};
 use axum::{
-    extract::{Path, State},
+    extract::{ws::{Message as ViewerMessage, WebSocket, WebSocketUpgrade}, Path, State},
+    response::Response,
     http::header,
     routing::{get, post},
     Json, Router,
@@ -91,6 +92,7 @@ pub fn routes(hub: Arc<Hub>) -> Result<(Router, Arc<Browsers>)> {
         .route("/api/browsers", get(list).post(create))
         .route("/api/browsers/{id}", get(info).delete(close))
         .route("/api/browsers/{id}/frame", get(frame))
+        .route("/api/browsers/{id}/stream", get(stream))
         .route("/api/browsers/{id}/snapshot", get(snapshot))
         .route("/api/browsers/{id}/isolation", get(isolation))
         .route("/api/browsers/{id}/action", post(action))
@@ -360,20 +362,20 @@ impl Live {
         cdp(&mut self.socket, &mut self.sequence, method, params).await
     }
 }
+async fn send_cdp(socket: &mut Socket, sequence: &mut u64, method: &str, params: Value) -> Result<()> {
+    *sequence += 1;
+    socket.send(Message::Text(json!({"id":*sequence,"method":method,"params":params}).to_string())).await?;
+    Ok(())
+}
 async fn cdp(
     socket: &mut Socket,
     sequence: &mut u64,
     method: &str,
     params: Value,
 ) -> Result<Value> {
-    *sequence += 1;
-    let id = *sequence;
     tokio::time::timeout(Duration::from_secs(10), async {
-        socket
-            .send(Message::Text(
-                json!({"id":id,"method":method,"params":params}).to_string(),
-            ))
-            .await?;
+        send_cdp(socket, sequence, method, params).await?;
+        let id = *sequence;
         while let Some(message) = socket.next().await {
             let message = message?;
             if !message.is_text() {
@@ -519,6 +521,101 @@ async fn close(
     state.save().await?;
     Ok(Json(json!({"ok":true})))
 }
+// The viewer has its own CDP connection; streaming never consumes responses or
+// events needed by the agent's screenshot, accessibility or input connection.
+async fn stream(
+    State(state): BrowserState,
+    Path(id): Path<String>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, Failed> {
+    let session = state.session(&id).await?;
+    (!session.lock().await.closed).then_some(()).context("Browser session ended")?;
+    Ok(upgrade.on_upgrade(move |mut viewer| async move {
+        if let Err(error) = screencast(&mut viewer, state, session, id).await {
+            let _ = viewer.send(ViewerMessage::Text(json!({"error":error.to_string()}).to_string().into())).await;
+        }
+        let _ = viewer.close().await;
+    }))
+}
+
+async fn screencast(
+    viewer: &mut WebSocket,
+    state: Arc<Browsers>,
+    session: Arc<Mutex<Session>>,
+    id: String,
+) -> Result<()> {
+    let mut socket: Option<Socket> = None;
+    let mut target = String::new();
+    let mut metadata = String::new();
+    let mut sequence = 0;
+    let mut pending = None;
+    // Only lightweight control/tab metadata is checked periodically. All image
+    // frames come from Chromium's screencast events, including during animation.
+    let mut refresh = tokio::time::interval(Duration::from_millis(500));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = refresh.tick() => {
+                let (info, port, selected) = {
+                    let mut session = session.lock().await;
+                    ensure!(!session.closed, "Browser session ended");
+                    let mut info = serde_json::to_value(&session.record.info)?;
+                    let live = session.live(state.profile(&id)).await?;
+                    info.as_object_mut().unwrap().extend(live.metadata().await?.as_object().unwrap().clone());
+                    (info, live.port, live.target.clone())
+                };
+                let next = json!({"info":info}).to_string();
+                if next != metadata {
+                    tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Text(next.clone().into()))).await??;
+                    metadata = next;
+                }
+                if selected != target {
+                    let tabs: Vec<Value> = reqwest::Client::new()
+                        .get(format!("http://127.0.0.1:{port}/json/list"))
+                        .timeout(Duration::from_secs(5)).send().await?.json().await?;
+                    let tab = tabs.iter().find(|tab| tab["id"] == selected).context("No such tab")?;
+                    let (mut next, _) = connect_async(tab["webSocketDebuggerUrl"].as_str().context("Missing tab socket")?).await?;
+                    // Background tabs can stop painting; stream the selected tab in front.
+                    send_cdp(&mut next, &mut sequence, "Page.bringToFront", json!({})).await?;
+                    send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":WIDTH,"maxHeight":HEIGHT,"everyNthFrame":1})).await?;
+                    socket = Some(next);
+                    target = selected;
+                    pending = None;
+                }
+            }
+            message = viewer.recv() => {
+                match message {
+                    Some(Ok(ViewerMessage::Text(text))) if text == "ack" => {
+                        if let (Some(frame), Some(socket)) = (pending.take(), socket.as_mut()) {
+                            send_cdp(socket, &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
+                        }
+                    }
+                    Some(Ok(ViewerMessage::Close(_))) | None => return Ok(()),
+                    Some(Err(error)) => return Err(error.into()),
+                    _ => {}
+                }
+            }
+            message = async { socket.as_mut().unwrap().next().await }, if socket.is_some() => {
+                let message = message.context("Browser stream disconnected")??;
+                if !message.is_text() { continue; }
+                let event: Value = serde_json::from_str(message.to_text()?)?;
+                ensure!(event.get("error").is_none(), "Browser stream: {}", event["error"]);
+                if event["method"] != "Page.screencastFrame" { continue; }
+                let frame = event["params"]["sessionId"].as_i64().context("Missing frame receipt")?;
+                if pending.is_some() {
+                    // A slow viewer gets one outstanding image, never an unbounded
+                    // queue of obsolete frames. Chromium may emit a second frame.
+                    send_cdp(socket.as_mut().unwrap(), &mut sequence, "Page.screencastFrameAck", json!({"sessionId":frame})).await?;
+                    continue;
+                }
+                let bytes = base64::engine::general_purpose::STANDARD.decode(event["params"]["data"].as_str().context("Missing screencast image")?)?;
+                tokio::time::timeout(Duration::from_secs(5), viewer.send(ViewerMessage::Binary(bytes.into()))).await??;
+                pending = Some(frame);
+            }
+        }
+    }
+}
+
 async fn frame(
     State(state): BrowserState,
     Path(id): Path<String>,
