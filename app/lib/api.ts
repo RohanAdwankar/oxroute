@@ -57,7 +57,8 @@ async function call<T>(path: string, init?: RequestInit, retries = !init?.method
     } catch (error) {
       if (init?.signal?.aborted) throw error;
       recordClientFailure(path, init, status, error);
-      if (attempt < retries && error instanceof TypeError && (status === 0 || status === 200)) {
+      const reading = !init?.method || init.method === "GET";
+      if (attempt < retries && ((error instanceof TypeError && (status === 0 || status === 200)) || (reading && [500, 502, 503, 504].includes(status)))) {
         await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
         continue;
       }
