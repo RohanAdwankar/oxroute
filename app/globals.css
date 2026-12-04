@@ -1,6 +1,10 @@
 @import "tailwindcss";
 @import "@xterm/xterm/css/xterm.css";
 
+input[type="search"]::-webkit-search-cancel-button {
+  filter: grayscale(1);
+}
+
 /* The palette from the design canvas: warm paper, one green for what
    worked, one purple for what merged, one amber for what is waiting.
    Declared once here so nothing downstream invents a near-miss. */
