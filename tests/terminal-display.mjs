@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { expect } from 'playwright/test';
+import { fixturePresentation } from './fixture-state.mjs';
 
 const terminal = { id: 'terminal_display', name: 'Shared shell', pending: [], granted: [] };
 const browser = await chromium.launch();
@@ -10,8 +12,11 @@ try {
   page.on('pageerror', e => errors.push(String(e)));
   await page.route('**/api/state', r => r.fulfill({ json: { mode: 'ask', agents: [], archived: [], messages: {}, tasks: [], taskNotes: [], inbox: [], paneLinks: {}, tags: {}, boards: [], sources: [], models: [], backends: [] } }));
   await page.route('**/api/events', r => r.fulfill({ contentType: 'text/event-stream', body: ': test\n\n' }));
+  await page.route('**/api/settings', r => r.fulfill({ json: fixturePresentation }));
   await page.route('**/api/terminals', r => r.fulfill({ json: [terminal] }));
-  const bytes = [...Buffer.from('Shell history survives theme changes.\r\n')];
+  const colored = '\x1b[48;5;236mHighlighted cell\x1b[0m\r\n\x1b[33mColored heading\x1b[0m\r\n';
+  const bytes = [...Buffer.from(`\x1b[?1049hShell history survives theme changes.\r\n${colored}`)];
+  await page.route(`**/api/terminals/${terminal.id}/history`, r => r.fulfill({ json: { text: colored.repeat(100), alternate: false } }));
   await page.route(`**/api/terminals/${terminal.id}?*`, async r => {
     reads.push(r.request().url());
     if (reads.length > 1) await new Promise(resolve => setTimeout(resolve, 2000));
@@ -21,6 +26,24 @@ try {
   const pane = page.locator('[data-terminal-pane]');
   await pane.locator('.xterm:visible .xterm-rows').getByText('Shell history survives theme changes.').waitFor();
   const foreground = () => pane.locator('.xterm:visible .xterm-rows > div').first().evaluate(node => getComputedStyle(node).color);
+  const checkContrast = async () => {
+    for (const label of ['Highlighted cell', 'Colored heading']) {
+      await expect(async () => {
+        const ratio = await pane.locator('.xterm:visible .xterm-rows').getByText(label, { exact: true }).first().evaluate(node => {
+          const luminance = color => color.match(/[\d.]+/g).slice(0, 3).map(Number).map(v => {
+            v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+          }).reduce((sum, value, i) => sum + value * [0.2126, 0.7152, 0.0722][i], 0);
+          let background = node;
+          while (getComputedStyle(background).backgroundColor === 'rgba(0, 0, 0, 0)') background = background.parentElement;
+          const foreground = getComputedStyle(node).color, backdrop = getComputedStyle(background).backgroundColor;
+          if (!foreground || !backdrop) throw Error(`Detached terminal cell: ${node.outerHTML}`);
+          const fg = luminance(foreground), bg = luminance(backdrop);
+          return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+        });
+        assert.ok(ratio >= 4.5, `${label} stays readable, contrast ${ratio}`);
+      }).toPass({ timeout: 3000 });
+    }
+  };
   const setTheme = async index => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'settings' });
@@ -50,10 +73,12 @@ try {
     assert.equal(await selection.evaluate(node => getComputedStyle(node).backgroundColor), background, 'Selection stays visible when focus moves away');
   };
   await setTheme(0);
+  await checkContrast();
   await selectText();
   const light = await foreground();
   if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/terminal-light.png` });
   await setTheme(1);
+  await checkContrast();
   await selectText();
   assert.notEqual(await foreground(), light, 'Terminal palette follows the app theme');
   assert.ok((await pane.locator('.xterm:visible .xterm-rows').innerText()).includes('Shell history survives theme changes.'));
@@ -91,6 +116,20 @@ try {
   assert.equal(await pane.evaluate(node => Number(getComputedStyle(node).zoom)), 1, 'Terminal returns to full size when widened');
   assert.ok(reads.length >= 2 && reads.every(url => url.includes('wait=true')), 'Output uses waiting reads');
   assert.ok(reads[1].includes(`after=${bytes.length}`), 'Only new output is requested');
+  await pane.locator('.xterm:visible .xterm-screen').hover();
+  await page.mouse.wheel(0, -180);
+  await page.waitForTimeout(150);
+  await expect(pane.locator('.xterm:visible .xterm-rows').getByText('Highlighted cell', { exact: true })).not.toHaveCount(1);
+  for (const theme of [0, 1]) {
+    await setTheme(theme);
+    for (const width of [1100, 500]) for (const zoom of [0.8, 1, 1.25]) {
+      await page.setViewportSize({ width, height: 750 });
+      await page.evaluate(value => { document.documentElement.style.zoom = String(value); }, zoom);
+      await page.waitForTimeout(100);
+      await checkContrast();
+      if (process.env.SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.SCREENSHOT_DIR}/history-${theme}-${width}-${zoom}.png` });
+    }
+  }
   assert.deepEqual(writes, [], 'Display verification never mutates terminal sessions');
   assert.deepEqual(errors, []);
   console.log('Terminal waiting reads and light/dark switching preserve shell history without mutations.');
