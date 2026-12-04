@@ -2,7 +2,10 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-export interface BrowserInfo { id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
+interface PageContext { target: string; document: string; url: string; control: string }
+const modifiers = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+const pointerButton = (button: number) => ["left", "middle", "right", "back", "forward"][button] ?? "none";
+export interface BrowserInfo { context?: PageContext; id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
 const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
 interface AgentCursor { x: number; y: number; click: { x: number; y: number; sequence: number; age: number } | null }
 type ViewZoom = typeof zoomLevels[number];
@@ -25,7 +28,8 @@ export async function browserApi<T>(path: string, body?: object, method = "POST"
 export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNode; onEnd: () => void }) {
   const [info, setInfo] = useState<BrowserInfo>();
   const [url, setUrl] = useState("");
-  const [image, setImage] = useState("");
+  const [image, setImage] = useState<{ url: string; context: PageContext; socket: WebSocket } | null>(null);
+  const [loadedContext, setLoadedContext] = useState<PageContext | null>(null);
   const [cursor, setCursor] = useState<AgentCursor | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -34,9 +38,13 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const stream = useRef<WebSocket | null>(null);
   const address = useRef<HTMLInputElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
-  const sending = useRef(Promise.resolve());
+  const receipt = useRef(0);
+  const displayed = useRef<PageContext | null>(null);
+  const incoming = useRef<PageContext | null>(null);
+  const currentInfo = useRef<BrowserInfo | undefined>(undefined);
   const lastMove = useRef(0);
   const human = info?.human ?? false;
+  const ready = !!loadedContext && loadedContext.control === info?.context?.control && loadedContext.target === info.context.target && loadedContext.document === info.context.document && loadedContext.url === info.context.url;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -51,11 +59,15 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       socket = new WebSocket(url);
       const current = socket;
       current.binaryType = "blob";
+      current.onopen = () => current.send(JSON.stringify({ type: "authenticate", controller: controller.current }));
       stream.current = current;
       current.onmessage = event => {
         if (!active || current !== stream.current) return;
         if (typeof event.data === "string") {
           const message = JSON.parse(event.data);
+          if (message.frame) { incoming.current = message.frame; return; }
+          if (message.authenticated || message.released) return;
+          if (message.receipt) { if (message.receipt.error) setError(message.receipt.error); return; }
           if (Object.hasOwn(message, "cursor")) {
             const next: AgentCursor | null = message.cursor;
             if (next?.click && next.click.age >= 600) next.click = null;
@@ -63,17 +75,21 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
           }
           if (message.error) { setError(message.error); return; }
           const next: BrowserInfo = message.info;
+          currentInfo.current = next;
           setInfo(next);
           if (document.activeElement !== address.current) setUrl(next.tabs?.find(tab => tab.id === next.target)?.url ?? "");
         } else {
+          if (!incoming.current) { current.close(); return; }
           const nextUrl = URL.createObjectURL(event.data);
           if (objectUrl) URL.revokeObjectURL(objectUrl);
           objectUrl = nextUrl;
-          setImage(nextUrl); setError(""); retry = 250;
+          setImage({ url: nextUrl, context: incoming.current, socket: current }); setError(""); retry = 250;
         }
       };
       current.onclose = () => {
         if (!active) return;
+        displayed.current = null; incoming.current = null;
+        setLoadedContext(null);
         setCursor(null);
         setError("Browser disconnected. Reconnecting…");
         timer = setTimeout(connect, retry);
@@ -97,10 +113,19 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   }, [id]);
 
   const send = useCallback((input: object) => {
-    sending.current = sending.current.then(async () => {
-      await browserApi(`/${id}/action`, { controller: controller.current, ...input });
-    }).catch(error => setError(String(error)));
-  }, [id]);
+    const socket = stream.current, context = displayed.current, info = currentInfo.current;
+    if (socket?.readyState !== WebSocket.OPEN || !context || !info?.context) { setError("Wait for the current browser view"); return; }
+    socket.send(JSON.stringify({ type: "input", id: ++receipt.current, context, ...input }));
+  }, []);
+  const release = useCallback(() => {
+    if (stream.current?.readyState === WebSocket.OPEN) stream.current.send(JSON.stringify({ type: "release" }));
+  }, []);
+  useEffect(() => {
+    const hide = () => { if (document.hidden) release(); };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", hide);
+    return () => { window.removeEventListener("blur", release); document.removeEventListener("visibilitychange", hide); };
+  }, [release]);
   useEffect(() => {
     const screen = viewport.current;
     if (!screen) return;
@@ -121,6 +146,8 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     setBusy(true);
     try {
       const next = await browserApi<BrowserInfo>(`/${id}/control`, { controller: controller.current, human: !human });
+      release();
+      currentInfo.current = { ...currentInfo.current, ...next };
       setInfo(current => ({ ...current, ...next })); setError("");
       if (next.human) viewport.current?.focus();
     } catch (error) { setError(String(error)); }
@@ -129,7 +156,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   return <section data-browser-pane={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-card">
     <header data-pane-header className="flex min-h-[var(--bar)] shrink-0 items-center gap-2 border-b border-rule px-2 text-[12px]">
       {handle}<span data-pane-title>Browser</span>
-      <span role="status" className="ml-auto text-faint">{human ? "You have control" : "Agent has control"}</span>
+      <span role="status" className="ml-auto text-faint">{human ? ready ? "You have control" : "Updating view…" : "Agent has control"}</span>
       <button disabled={busy || !info} onClick={() => void toggle()} className="cursor-pointer bg-band px-2 py-1 disabled:opacity-50">{human ? "Resume agent" : "Take control"}</button>
       <button aria-label="End browser" title="End browser" className="cursor-pointer px-1 text-faint hover:text-ink" onClick={() => void browserApi(`/${id}`, { controller: controller.current }, "DELETE").then(onEnd).catch(error => setError(String(error)))}>×</button>
     </header>
@@ -149,27 +176,42 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     {error && <p role="alert" className="px-2 py-1 text-[12px] text-faint">{error}</p>}
     <div data-browser-scroll role="region" aria-label="Browser view" tabIndex={0} className="min-h-0 flex-1 overflow-auto bg-band">
       <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative outline-none" style={{ width: zoom === "fit" ? "100%" : 1280 * Number(zoom), aspectRatio: "1280 / 800" }}
+        onBlur={release}
         onKeyDown={event => {
           if (!human) return;
           event.stopPropagation(); event.preventDefault();
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") { address.current?.focus(); address.current?.select(); return; }
-          if (event.key === "v" && (event.ctrlKey || event.metaKey)) { void navigator.clipboard.readText().then(text => send({ action: "type", text })).catch(error => setError(String(error))); return; }
-          if (["Shift", "Control", "Alt", "Meta"].includes(event.key)) return;
-          send(event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey ? { action: "type", text: event.key } : { action: "key", key: event.key, modifiers: (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0) });
-        }} onPaste={event => { if (human) { event.preventDefault(); send({ action: "type", text: event.clipboardData.getData("text/plain") }); } }}
-        onClick={event => {
+          if (event.key.toLowerCase() === "v" && (event.ctrlKey || event.metaKey)) { void navigator.clipboard.readText().then(text => send({ action: "type", text })).catch(error => setError(String(error))); return; }
+          send({ action: "keyDown", key: event.key, code: event.code, text: event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey ? event.key : event.key === "Enter" ? "\r" : "", modifiers: modifiers(event), repeat: event.repeat });
+        }}
+        onKeyUp={event => {
           if (!human) return;
-          viewport.current?.focus();
+          event.stopPropagation(); event.preventDefault();
+          send({ action: "keyUp", key: event.key, code: event.code, modifiers: modifiers(event) });
+        }}
+        onPaste={event => { if (human) { event.preventDefault(); send({ action: "type", text: event.clipboardData.getData("text/plain") }); } }}
+        onContextMenu={event => { if (human) event.preventDefault(); }}
+        onPointerDown={event => {
+          if (!human) return;
+          event.preventDefault(); event.currentTarget.focus(); event.currentTarget.setPointerCapture(event.pointerId);
           const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "click", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height });
-        }} onPointerMove={event => {
-          if (!human || Date.now() - lastMove.current < 100) return;
+          send({ action: "pointerDown", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+        }}
+        onPointerUp={event => {
+          if (!human) return;
+          const box = event.currentTarget.getBoundingClientRect();
+          send({ action: "pointerUp", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        }}
+        onPointerCancel={release} onLostPointerCapture={release}
+        onPointerMove={event => {
+          if (!human || Date.now() - lastMove.current < 16) return;
           lastMove.current = Date.now();
           const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "move", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height });
+          send({ action: "pointerMove", x: (event.clientX - box.left) * 1280 / box.width, y: (event.clientY - box.top) * 800 / box.height, buttons: event.buttons, modifiers: modifiers(event) });
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        {image ? <img src={image} alt="Shared browser screen" onLoad={() => { if (stream.current?.readyState === WebSocket.OPEN) stream.current.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
+        {image ? <img key={image.url} src={image.url} alt="Shared browser screen" onLoad={() => { if (image.socket !== stream.current) return; displayed.current = image.context; setLoadedContext(image.context); if (image.socket.readyState === WebSocket.OPEN) image.socket.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}
         {cursor?.click && !human && <ClickIndicator key={cursor.click.sequence} click={cursor.click} />}
         {cursor && !human && <div data-agent-cursor aria-hidden="true" className="pointer-events-none absolute" style={{ left: `${cursor.x / 1280 * 100}%`, top: `${cursor.y / 800 * 100}%` }}>
           <svg width="18" height="24" viewBox="0 0 18 24" className="relative -left-px -top-px" fill="black" stroke="white" strokeWidth="1.5"><path d="M1 1v19l5-5 4 8 3-2-4-8h7Z" /></svg>
