@@ -125,6 +125,8 @@ impl Store {
                     anyhow::ensure!(!needed||dismissed||reviewed||!matches!(item.state.as_str(),"resolved"|"no_response_needed"),"incoming human DM needs fresh source reply/resolution evidence or explicit human dismissal; drafts do not resolve it");
                 }
                 tx.execute("INSERT INTO focus_inbox(source,item_id,data,updated_at) VALUES(?1,?2,?3,?4) ON CONFLICT(source,item_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at WHERE data!=excluded.data", params![item.source,item.item_id,serde_json::to_string(item)?,at])?;
+                // Explicit review is distinct from the collector's default response state.
+                if item.state!="observed" {tx.execute("INSERT INTO kv(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![format!("focus-inbox-reviewed:{}:{}",item.source,item.item_id),item.revision])?;}
             }
             for (source, checkpoint) in &update.checkpoints {
                 tx.execute("INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)", params![format!("focus-inbox-checkpoint:{source}"),checkpoint])?;
