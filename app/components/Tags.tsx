@@ -69,7 +69,7 @@ export function TagEditor({
     setDraft("");
   };
   return (
-    <div className="flex w-full min-w-0 flex-nowrap items-center gap-[5px] overflow-x-auto">
+    <div className="quiet-scroll flex w-full min-w-0 flex-nowrap items-center gap-[5px] overflow-x-auto">
       {tags.map((tag) => (
         <TagChip key={tag} tag={tag} onRemove={busy ? undefined : () => onRemove(tag)} />
       ))}
