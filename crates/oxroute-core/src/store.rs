@@ -19,6 +19,7 @@ use crate::model::{
 use crate::tags::Board;
 
 mod focus;
+mod profiler;
 mod dm_inbox;
 mod inbox_display;
 mod inbox_arrivals;

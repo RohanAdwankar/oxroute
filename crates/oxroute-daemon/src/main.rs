@@ -249,6 +249,7 @@ async fn serve() -> Result<()> {
         .route("/api/settings", get(presentation::show).post(presentation::change))
         .route("/api/routing-recommendations/{id}", post(routing_recommendation))
         .route("/api/focus", get(focus_queue))
+        .route("/api/development-profile", get(development_profile))
         .route("/api/focus/agent", post(open_focus))
         .route("/api/focus/batches", post(focus_batch))
         .route("/api/focus/messages", post(focus_message))
@@ -415,6 +416,16 @@ async fn state(State(hub): Hubs, headers: HeaderMap) -> Result<Json<oxroute_core
 #[derive(Deserialize)]
 struct TimelineQuery {
     before: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct ProfileQuery { since: Option<f64> }
+
+async fn development_profile(State(hub): Hubs, Query(query): Query<ProfileQuery>) -> Result<Json<serde_json::Value>, Failed> {
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let since=query.since.filter(|v|v.is_finite()).unwrap_or(now-86400.).max(now-30.*86400.).min(now);
+    let data=tokio::task::spawn_blocking(move||hub.store.development_profile(since,now)).await.map_err(|error|Failed(error.into()))??;
+    Ok(Json(data))
 }
 
 #[utoipa::path(get, path = "/api/agents/{id}", operation_id = "agents.show", params(("id" = String, Path), ("before" = Option<i64>, Query)), responses((status = 200, body = serde_json::Value)))]
