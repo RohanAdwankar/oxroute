@@ -30,8 +30,8 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
 }) {
   const [mode, setMode] = useState<"context" | "cards">("context");
   const [query, setQuery] = useState("");
-  const [managed, setManaged] = useState<SearchGroup[]>([]);
-  const [other, setOther] = useState<NativeSession[]>([]);
+  const [managedResult, setManagedResult] = useState<{query: string; hits: SearchGroup[]}>({query: "", hits: []});
+  const [nativeResult, setNativeResult] = useState<{query: string; hits: NativeSession[]}>({query: "", hits: []});
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(0);
@@ -42,6 +42,12 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
   const trigger = useRef<HTMLButtonElement>(null);
   const request = useRef(0);
   const previewRequest = useRef(0);
+  const term = query.trim();
+  // Keep only proven literal matches while authoritative results are pending.
+  const managed = useMemo(() => managedResult.query === term ? managedResult.hits
+    : managedResult.hits.filter(hit => [hit.text, hit.detail, hit.origin].some(text => text.includes(term))), [managedResult, term]);
+  const other = useMemo(() => nativeResult.query === term ? nativeResult.hits
+    : nativeResult.hits.filter(hit => [hit.name, hit.preview].some(text => text.includes(term))), [nativeResult, term]);
   useEffect(() => {
     if (!open) return;
     const dismiss = (event: PointerEvent) => {
@@ -76,7 +82,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
       // Stored results and native discovery arrive independently.
       api.search(term, controller.signal).then((hits) => {
         if (controller.signal.aborted || request.current !== current) return;
-        setManaged(hits);
+        setManagedResult({query: term, hits});
         setSelected(0);
         setLoading(false);
       }, (reason) => {
@@ -85,7 +91,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
         setLoading(false);
       });
       api.searchNative(term, controller.signal).then((sessions) => {
-        if (!controller.signal.aborted && request.current === current) setOther(sessions);
+        if (!controller.signal.aborted && request.current === current) setNativeResult({query: term, hits: sessions});
       }, () => {});
     }, 150);
     return () => { window.clearTimeout(timer); controller.abort(); };
@@ -132,7 +138,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
   };
   const changeMode = (value: typeof mode) => {
     request.current++;
-    setMode(value); setSelected(0); setManaged([]); setOther([]); setError("");
+    setMode(value); setSelected(0); setManagedResult({query: "", hits: []}); setNativeResult({query: "", hits: []}); setError("");
     setLoading(value === "context" && Boolean(query.trim()));
   };
 
@@ -148,7 +154,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
         className="flex h-[var(--cell)] w-[var(--cell)] cursor-pointer items-center justify-center border-r border-rule text-faint hover:text-ink">
         <Icon name="search" size={14} />
       </button>
-      {open && <div role="dialog" aria-label="Session search" className="fixed top-[calc(var(--bar)+8px)] right-[5vw] left-[5vw] z-50 flex flex-col overflow-hidden border border-edge bg-card shadow-md">
+      {open && <div role="dialog" aria-label="Session search" className="fixed top-[calc(var(--bar)+8px)] right-[5vw] left-[5vw] z-50 flex max-h-[calc(100%_-_var(--bar)_-_24px)] flex-col overflow-hidden border border-edge bg-card shadow-md">
       <div className="flex min-h-[var(--bar)] shrink-0">
       <div role="group" aria-label="Search mode" className="flex shrink-0 items-stretch text-[11px]">
         {([ ["context", "Conversation content", "text"], ["cards", "Card titles", "board"] ] as const).map(([value,label,icon]) => <button key={value} type="button" aria-label={label} title={label} aria-pressed={mode === value} onClick={() => changeMode(value)} className={`cursor-pointer px-3 ${mode === value ? "bg-band text-ink" : "text-faint"}`}><Icon name={icon} size={14} /></button>)}
@@ -159,12 +165,14 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
         onChange={(event) => {
           const value = event.target.value;
           setQuery(value);
-          setManaged([]);
-          setOther([]);
           setSelected(0);
           setLoading(mode === "context" && Boolean(value.trim()));
           setError("");
-          if (!value.trim()) request.current += 1;
+          if (!value.trim()) {
+            request.current += 1;
+            setManagedResult({query: "", hits: []});
+            setNativeResult({query: "", hits: []});
+          }
         }}
         onKeyDown={(event) => {
           if (event.key === "ArrowDown") {
@@ -180,13 +188,13 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
         }}
         placeholder={mode === "cards" ? "Search card titles" : "Search conversation content"}
         aria-label={mode === "cards" ? "search card titles" : "search all sessions"}
-        className="tnum w-full bg-card px-4 text-[12px] outline-none placeholder:text-faint focus:bg-paper"
+        className="tnum min-w-0 w-full bg-card px-4 text-[12px] outline-none placeholder:text-faint focus:bg-paper"
       />
       <button type="button" aria-label="Close search" title="Close search" className="cursor-pointer px-3 text-faint hover:text-ink" onClick={() => { setOpen(false); trigger.current?.focus(); }}>×</button>
       </div>
       {query.trim() && (
-        <div className="flex h-[min(72vh,720px)] min-h-0 overflow-hidden border-t border-rule">
-          <div className="quiet-scroll w-[42%] overflow-y-auto border-r border-rule">
+        <div className="flex h-[min(72vh,720px)] min-h-0 flex-col overflow-hidden border-t border-rule sm:flex-row">
+          <div className="quiet-scroll h-[42%] w-full shrink-0 overflow-y-auto border-b border-rule sm:h-auto sm:w-[42%] sm:border-r sm:border-b-0">
             {choices.length === 0 ? (
               <p className="px-4 py-4 text-[12px] text-faint">
                 {loading ? "Searching…" : error || (mode === "cards" ? "No card titles match." : "No conversation matches.")}
@@ -226,7 +234,7 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
             )}
           </div>
 
-          <div className="quiet-scroll flex min-w-0 flex-1 flex-col overflow-y-auto bg-paper">
+          <div className="quiet-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-paper">
             <div className="sticky top-0 border-b border-rule bg-card px-5 py-3">
               <span className="text-[12px] font-semibold">Conversation preview</span>
               {choice && <span className="ml-3 text-[11px] text-faint">
