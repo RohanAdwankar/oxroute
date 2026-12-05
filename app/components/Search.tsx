@@ -22,11 +22,10 @@ function matched(query: string, ...parts: (string | undefined)[]): string {
   return present.find((part) => part.toLowerCase().includes(wanted)) ?? present[0] ?? "";
 }
 
-export function Search({ cards, onOpen, onContinue, onVisibility }: {
+export function Search({ cards, onOpen, onContinue }: {
   cards: Agent[];
   onOpen: (agent: string, entry: number) => void;
   onContinue: (agent: string) => void;
-  onVisibility: (open: boolean) => void;
 }) {
   const [mode, setMode] = useState<"context" | "cards">("context");
   const [query, setQuery] = useState("");
@@ -71,7 +70,6 @@ export function Search({ cards, onOpen, onContinue, onVisibility }: {
     })),
   ], [mode, cards, query, managed, other]);
   const choice = choices[selected];
-  useEffect(() => onVisibility(open), [open, onVisibility]);
 
   useEffect(() => {
     const term = query.trim();

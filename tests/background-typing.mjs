@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-// Exercise a loaded conversation while the remaining histories finish warming.
+// Only conversations on screen are read; the rest load when opened, and typing stays responsive meanwhile.
 const agents = Array.from({ length: 100 }, (_, i) => ({ id: `typing-${i}`, name: `Conversation ${i}`, backend: 'codex', model: 'fixture', status: 'complete', updatedAt: 1 }));
 const entry = (agentId, id, text) => ({ id, agentId, kind: 'said', text, at: 1, detail: '', output: '', origin: '' });
 const histories = new Map(agents.map(agent => [agent.id, Array.from({ length: 80 }, (_, i) => entry(agent.id, i + 1, `Message ${i}: **context** with a [reference](https://example.com/) and \`code\`.\n\nA paragraph of conversation history.`))]));
@@ -34,26 +34,23 @@ try {
   await page.locator('[data-entry="80"]').waitFor();
   const composer = page.locator('[data-composer]').first();
   await composer.focus();
-  const text = 'Typing should remain responsive while every conversation is preloaded. '.repeat(4);
+  const text = 'Typing should remain responsive while the fleet is idle. '.repeat(4);
   await page.keyboard.type(text, { delay: 15 });
-  assert.equal(await composer.inputValue(), text, 'Background loading must preserve every keystroke');
-  await assertEventually(() => loaded.size === agents.length);
+  assert.equal(await composer.inputValue(), text, 'Typing must preserve every keystroke');
+  await page.waitForTimeout(1500);
+  assert.deepEqual([...loaded], [agents[0].id], 'Unopened conversations are not read at startup');
   const late = agents.at(-1);
   const update = entry(late.id, 81, 'Live update retained in a warmed conversation.');
+  histories.get(late.id).push(update);
   await page.evaluate(entry => window.testStream.onmessage({ data: JSON.stringify({ type: 'timeline', entry }) }), update);
   await page.getByRole('button', { name: 'Show the fleet', exact: true }).click();
   await page.getByRole('button', { name: late.name, exact: true }).click();
   await page.locator('[data-entry="81"]').waitFor();
-  assert.equal(await page.locator('[data-transcript] [data-entry]').count(), 81, 'Entire warmed history remains available with its live update');
+  assert.equal(await page.locator('[data-transcript] [data-entry]').count(), 81, 'Opening a conversation loads its whole history including later updates');
   const delays = await page.evaluate(() => window.typingDelays.sort((a, b) => a - b));
   console.log(JSON.stringify({ loaded: loaded.size, keys: delays.length, median: delays[Math.floor(delays.length * .5)], p95: delays[Math.floor(delays.length * .95)], max: delays.at(-1) }));
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
 } finally {
   for (const context of browser.contexts()) for (const page of context.pages()) await page.unrouteAll({ behavior: 'ignoreErrors' });
   await browser.close();
-}
-
-async function assertEventually(check) {
-  for (let attempt = 0; attempt < 200 && !check(); attempt++) await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(check(), 'Every history must still preload');
 }

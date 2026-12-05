@@ -41,11 +41,9 @@ try {
  await page.getByRole('button',{name:'Search sessions',exact:true}).click();
  const input=page.getByRole('searchbox',{name:'search all sessions',exact:true});
  const dialog=page.getByRole('dialog',{name:'Session search',exact:true});
- const count=warmed.size;
  await input.fill('quartz');
  await dialog.getByText('Native conversation is available',{exact:true}).waitFor();
  assert.ok(requests.has('quartz'));
- assert.equal(warmed.size,count,'Prefetch pauses during interactive search');
  gates.get('quartz').release();
  await dialog.getByText('quartz result',{exact:true}).waitFor();
  await dialog.getByText('Matching context',{exact:true}).waitFor();
@@ -84,9 +82,9 @@ try {
  await page.getByRole('button',{name:'Close search',exact:true}).click();
  await page.getByRole('button',{name:'Show or hide tasks',exact:true}).click();
  const taskSearch=page.getByRole('searchbox',{name:'Search tasks',exact:true});await taskSearch.fill('Retained task');if(process.env.SEARCH_SCREENSHOTS)await page.screenshot({path:process.env.SEARCH_SCREENSHOTS+'/task-search.png'});await clear(taskSearch);
- for(let i=0;i<100&&(warmed.size<agents.length||pendingAgentReads);i++) await page.waitForTimeout(20);
- assert.equal(warmed.size,agents.length,'Conversation prefetch resumes after closing search');
+ for(let i=0;i<100&&pendingAgentReads;i++) await page.waitForTimeout(20);
+ assert.ok(warmed.size<agents.length,'Search and task filtering do not read unopened conversations');
  assert.equal(pendingAgentReads,0,'All delayed responses settle before route teardown');
  assert.equal(failures.length,0,'Cancellation does not report a client failure');
- console.log('Native results remain usable during a slow stored search; stale reads cancel; conversation prefetch pauses and resumes.');
+ console.log('Native results remain usable during a slow stored search; stale reads cancel; unopened conversations are never prefetched.');
 } finally { for(const gate of gates.values())gate.release(); await page.unrouteAll({behavior:'wait'}); await browser.close(); }

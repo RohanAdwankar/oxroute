@@ -177,12 +177,6 @@ export default function Home() {
   const taskNotesRequest = useRef<Promise<void> | null>(null);
   const taskNotesDirty = useRef(false);
   const [taskNotesRevision, setTaskNotesRevision] = useState(0);
-  const warmed = useRef(new Set<string>());
-  const warmQueue = useRef<string[]>([]);
-  const warming = useRef(0);
-  const warmPaused = useRef(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const searchVisibility = useCallback((open: boolean) => { warmPaused.current = open; setSearchOpen(open); }, []);
   const loadAgent = useCallback((id: string, priority: RequestPriority = "high") => {
     const pending = requests.current.get(id);
     if (pending) return pending.promise;
@@ -702,27 +696,6 @@ export default function Home() {
     }).catch(error=>{if(live)setFocusError(error instanceof Error?error.message:String(error));});
     return()=>{live=false;};
   },[focusOpen,focusRetry]);
-
-  // Active cards should already have their conversation when opened.
-  useEffect(() => {
-    for (const agent of snapshot.agents) {
-      if (warmed.current.has(agent.id)) continue;
-      warmed.current.add(agent.id);
-      warmQueue.current.push(agent.id);
-    }
-    const drain = () => {
-      if (warmPaused.current) return;
-      while (warming.current < 2 && warmQueue.current.length) {
-        const id = warmQueue.current.shift()!;
-        warming.current++;
-        void loadAgent(id, "low").catch(() => warmed.current.delete(id)).finally(() => {
-          warming.current--;
-          drain();
-        });
-      }
-    };
-    drain();
-  }, [snapshot.agents, loadAgent, searchOpen]);
 
   useEffect(() => {
     if (panes.length === 0) return;
@@ -1565,7 +1538,6 @@ export default function Home() {
           showAgent(agent.id);
           void api.createAgent(agent.id).then(reload).catch(complain);
         }}
-        onSearchVisibility={searchVisibility}
         onSearchOpen={showAgent}
         onSearchContinue={(agent) => {
           reload();
