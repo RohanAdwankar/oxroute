@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {chromium} from 'playwright';
 const base=process.env.TEST_URL||'http://127.0.0.1:3962',version=(await(await fetch(base+'/api/version')).json()).version;
 const agent={id:'math-source',name:'Equation context',backend:'codex',model:'gpt-6.2-sol',status:'complete',updatedAt:1};
-const currency='Budget $4.75 hosting + $9.20 equipment + $2 support.';
+const currency='About $65 for an adult ($30 application and $35 acceptance). Budget $4.75 hosting + $9.20 equipment + $2 support.';
 const source=String.raw`Before inline \(a^2+b^2=c^2\) and $x_1$ after.
 
 \[
