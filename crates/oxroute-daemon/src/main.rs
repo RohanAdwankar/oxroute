@@ -469,6 +469,7 @@ async fn agent(
         "hasEarlier": has_earlier,
         "autorun": hub.conversation_autorun(&id)?,
         "forkMerge": hub.store.fork_merge(&id)?,
+        "archived": hub.store.agent_archived(&id)?,
         "nextActions": if hub.next_action_suggestions() { hub.next_actions(&id)? } else { None },
         "delivery": agent.delivery(),
     }))).into_response())

@@ -59,20 +59,22 @@ export function QuoteDiscussion({ thread, ready, onRetry, rect, onClose, onChang
     finally { setBusy(false); }
   };
   const fork = view?.timeline.findLastIndex(entry => entry.kind === "forkedFrom") ?? -1;
-  const entries = view?.timeline.slice(fork + 1).filter(entry => ["you", "received", "said", "notice"].includes(entry.kind)) ?? [];
+  const entries = view?.timeline.slice(fork + 1).filter(entry => ["you", "received", "said", "notice", "mergedInto"].includes(entry.kind)) ?? [];
   useEffect(() => {
     if (view) setPending(items => items.filter(item => !view.timeline.some(entry => entry.requestId === item.requestId)));
   }, [view]);
   const working = view?.agent.status === "working" || awaiting !== null;
+  const merged = view?.forkMerge?.state === "done" && view.archived === true;
+  const mergeQueued = view?.forkMerge?.state === "queued";
   return createPortal(<div ref={panel} role="dialog" aria-label="Quoted thread"
-    style={{ left: Math.max(8, Math.min(rect.right + 8, window.innerWidth - 408)), top: Math.max(8, Math.min(rect.top, window.innerHeight - 428)) }}
+    style={{ left: `max(8px, min(${rect.right + 8}px, calc(100vw - 408px)))`, top: `max(8px, min(${rect.top}px, calc(100vh - 428px)))` }}
     className="fixed z-50 flex max-h-[min(420px,calc(100vh-16px))] w-[400px] max-w-[calc(100vw-16px)] flex-col border border-rule bg-paper text-ink shadow-lg">
     <header className="flex h-9 shrink-0 items-center gap-2 border-b border-rule px-3 text-[12px]">
-      <span className="min-w-0 flex-1 truncate">Quoted thread{!id ? error ? " · failed" : " · opening" : working ? " · working" : ""}</span>
+      <span className="min-w-0 flex-1 truncate">Quoted thread{!id ? error ? " · failed" : " · opening" : merged ? " · merged" : mergeQueued ? " · merge queued" : view?.forkMerge?.state === "failed" ? " · merge failed" : working ? " · working" : ""}</span>
       {siblings.length > 1 && <button aria-label="Next quoted discussion" title="Next discussion on this passage" className="cursor-pointer text-faint" onClick={() => onSwitch(siblings[(siblings.findIndex(other => other.agentId === id) + 1) % siblings.length])}>{siblings.findIndex(other => other.agentId === id) + 1}/{siblings.length}</button>}
       <button aria-label="Open full thread" title="Open full thread" disabled={!id} onClick={() => onOpen(id!)} className="cursor-pointer"><Icon name="open" size={13} /></button>
       {id && working && <button aria-label="Stop thread" title="Stop thread" onClick={() => void run(() => api.interrupt(id!))}><Icon name="stop" size={13} /></button>}
-      <button aria-label="Merge thread into parent" title={view?.forkMerge?.state === "queued" ? "Merge queued" : "Merge into parent"} disabled={!id || busy || view?.forkMerge?.state === "queued" || !canMerge} onClick={() => void run(async () => { const result = await api.merge(id!); if (!result.queued) onClose(); })} className="cursor-pointer disabled:opacity-30"><Icon name="merge" size={13} /></button>
+      <button aria-label="Merge thread into parent" title={merged ? "Merged into parent" : mergeQueued ? "Merge queued" : "Merge into parent"} disabled={!id || busy || mergeQueued || merged || !canMerge} onClick={() => void run(async () => { const result = await api.merge(id!); if (!result.queued) onClose(); })} className="cursor-pointer disabled:opacity-30"><Icon name="merge" size={13} /></button>
       <button aria-label="Archive thread" title={working ? "Stop the active turn first" : "Archive thread"} disabled={!id || busy || working} onClick={() => void run(() => api.archive(id!, true), true)} className="cursor-pointer disabled:opacity-30"><Icon name="archive" size={13} /></button>
       <button aria-label="Close thread" title="Close thread" onClick={onClose} className="cursor-pointer"><span aria-hidden="true">×</span></button>
     </header>
