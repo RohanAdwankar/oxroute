@@ -23,6 +23,8 @@ use std::{
 
 const KEY: &str = "terminal-panes";
 const LIMIT: usize = 1024 * 1024;
+#[path = "terminal_activity.rs"]
+mod activity;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,12 +48,15 @@ struct Record {
     controller: String,
     #[serde(default)]
     execution: Option<Execution>,
+    #[serde(default)]
+    activity: activity::Activity,
 }
 #[derive(Default)]
 struct Output {
     bytes: VecDeque<u8>,
     end: u64,
     closed: bool,
+    updated: Option<std::time::Instant>,
 }
 struct Live {
     master: Box<dyn MasterPty + Send>,
@@ -86,6 +91,7 @@ pub fn routes(hub: Arc<Hub>) -> Result<Router> {
         live: Mutex::new(HashMap::new()),
         changed: Arc::new(tokio::sync::Notify::new()),
     });
+    activity::start(&terminals);
     Ok(Router::new()
         .route("/api/terminals", get(list).post(create))
         .route("/api/terminals/{id}", get(output).delete(end))
@@ -212,6 +218,7 @@ impl Terminals {
                 let mut output = captured.lock().unwrap();
                 output.bytes.extend(&bytes[..count]);
                 output.end += count as u64;
+                output.updated = Some(std::time::Instant::now());
                 while output.bytes.len() > LIMIT {
                     output.bytes.pop_front();
                 }
@@ -281,7 +288,7 @@ impl Terminals {
             None => Ok(false),
         }
     }
-    fn write(&self, id: &str, data: &[u8], controller: &str, agent: &str) -> Result<()> {
+    fn write(&self, id: &str, data: &[u8], controller: &str, agent: &str, automated: bool) -> Result<()> {
         let record = self.record(id)?;
         if controller.is_empty() {
             anyhow::ensure!(
@@ -329,6 +336,10 @@ impl Terminals {
             let _ = std::fs::remove_file(root.join("ready"));
         }
         self.leave_history(id, terminal)?;
+        if !controller.is_empty() && !data.is_empty() && !automated {
+            self.human_activity(id)?;
+            terminal.user_input = Some(std::time::Instant::now());
+        }
         terminal.writer.write_all(data)?;
         terminal.writer.flush()?;
         Ok(())
@@ -398,6 +409,7 @@ async fn create(State(state): TermState, Json(body): Json<Create>) -> Result<Jso
         }
         records.push(Record {
             execution: None,
+            activity: activity::Activity::default(),
             terminal: terminal.clone(),
             controller: controller.clone(),
         });
@@ -491,6 +503,8 @@ fn output_snapshot(state: &Terminals, id: &str, after: u64) -> Result<Value> {
 #[serde(rename_all = "camelCase")]
 struct Input {
     #[serde(default)]
+    automated: bool,
+    #[serde(default)]
     binary: bool,
     #[serde(default)]
     data: String,
@@ -513,7 +527,7 @@ async fn input(
         body.data.into_bytes()
     };
     let _interaction = state.interaction.lock().unwrap();
-    state.write(&id, &data, &body.controller, &body.agent_id)?;
+    state.write(&id, &data, &body.controller, &body.agent_id, body.automated)?;
     Ok(Json(json!({"ok":true})))
 }
 #[derive(Deserialize)]
