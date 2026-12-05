@@ -6,23 +6,27 @@ import { Icon } from "./Icon";
 import { terminalFontScale, textScale } from "../lib/keys";
 
 export interface TerminalInfo { id: string; name: string; pending: string[]; granted: string[]; agentId?: string; sharedShell?: boolean; following?: boolean; followAgentId?: string }
-function terminalOperation(path: string, method: string) {
+function terminalOperation(path: string, method: string, body?: object) {
+  if (!path) return method === "GET" ? "Terminal list" : "Open terminal";
   const action = path.split("?")[0].split("/")[2];
-  return ({ input: "Terminal input", history: "Terminal history", resize: "Terminal resize", scroll: "Terminal scroll", consent: "Terminal access", follow: "Terminal priority", claim: "Terminal control", execute: "Terminal command" } as Record<string, string>)[action] ?? (method === "DELETE" ? "End terminal" : method === "GET" ? "Terminal output" : "Open terminal");
+  if (action === "input" && body && "automated" in body && body.automated === true) return "Terminal response";
+  return ({ input: "Terminal input", history: "Terminal history", resize: "Terminal resize", scroll: "Terminal scroll", consent: "Terminal access", access: "Terminal access", follow: "Terminal priority", claim: "Terminal control", execute: "Terminal command" } as Record<string, string>)[action] ?? (method === "DELETE" ? "End terminal" : "Terminal output");
 }
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+class TerminalRequestError extends Error {}
 export async function terminalApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
   const verb = body ? method : "GET";
-  const operation = terminalOperation(path, verb);
+  const operation = terminalOperation(path, verb, body);
+  const uncertainty = verb === "GET" || operation === "Terminal response" ? "" : " Delivery is unconfirmed; inspect the terminal before retrying.";
   let response: Response;
   try {
     response = await fetch(`/api/terminals${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
   } catch (error) {
     if (signal?.aborted) throw error;
-    throw new Error(`${operation}: connection lost. ${verb === "GET" ? "Reconnecting." : "Delivery is unconfirmed; inspect the terminal before retrying."}`, { cause: error });
+    throw new TerminalRequestError(`${operation}: connection lost.${uncertainty}`, { cause: error });
   }
-  const result = await response.json().catch(() => { throw new Error(`${operation}: invalid response (HTTP ${response.status}).`); });
-  if (!response.ok) throw new Error(`${operation}: ${result.error ?? `HTTP ${response.status}`}`);
+  const result = await response.json().catch(() => { throw new TerminalRequestError(`${operation}: invalid response (HTTP ${response.status}).${uncertainty}`); });
+  if (!response.ok) throw new TerminalRequestError(`${operation}: ${result.error ?? `HTTP ${response.status}`}`);
   return result;
 }
 export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents: Agent[]; handle: ReactNode; onEnd: () => void }) {
@@ -32,7 +36,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
   const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
   const requestGenerations = useRef<Record<string, number>>({});
   const request = useCallback(async <T,>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> => {
-    const operation = terminalOperation(path, body ? method : "GET");
+    const operation = terminalOperation(path, body ? method : "GET", body);
     const generation = requestGenerations.current[operation] = (requestGenerations.current[operation] ?? 0) + 1;
     try {
       const result = await terminalApi<T>(path, body, method, signal);
@@ -138,7 +142,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
           liveElement.style.visibility = "hidden";
           historyElement.style.visibility = "visible";
           history.focus();
-        } catch { /* Request failure remains attached to its operation. */ }
+        } catch (error) { if (live && !(error instanceof TerminalRequestError)) setError(message(error)); }
         finally { pendingScroll = 0; loadingHistory = false; }
       };
       terminal.attachCustomWheelEventHandler(event => {
@@ -197,11 +201,16 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
           replaying = false;
           after = result.end;
           if (live) timer = setTimeout(poll, 0);
-        } catch { if (live) timer = setTimeout(poll, 200); }
+        } catch (error) {
+          if (live) {
+            if (!(error instanceof TerminalRequestError)) setError(message(error));
+            timer = setTimeout(poll, 200);
+          }
+        }
       };
       void poll();
       dispose = () => { clearTimeout(timer); theme.disconnect(); observer.disconnect(); unsubscribeFont(); unsubscribeText(); input.dispose(); binary.dispose(); historyInput.dispose(); historyScroll.dispose(); terminal.dispose(); history.dispose(); liveElement.remove(); historyElement.remove(); for (const event of inputEvents) element.removeEventListener(event, markInput, true); };
-    })().catch(error => { if (live) setError(message(error)); });
+    })().catch(error => { if (live && !(error instanceof TerminalRequestError)) setError(message(error)); });
     return () => { live = false; controller.abort(); dispose(); };
   }, [id, token, request]);
   const name = (id: string) => agents.find(agent => agent.id === id)?.name ?? id;

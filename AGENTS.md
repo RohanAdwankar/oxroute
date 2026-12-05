@@ -34,3 +34,9 @@ Validate queued operations through success and failure in every entry point, inc
 Background activity observations must retain durable event identity and accepted-turn receipts, coalesce high-volume updates, and recheck cancellation and ownership before delivery. Keep raw terminal input out of notification metadata and prompts. Test that a stop actually stopped an active turn before claiming stopped-owner coverage, and distinguish endpoint-specific delivery uncertainty from the observed state of a successful command. Measure available storage at the resolved artifact/build path, rather than an unrelated parent mount.
 
 Deterministic runtime fixtures must preserve provider lifecycle ordering: completed or interrupted turns cannot later emit a start event, and an interruption must not fabricate a final answer. Bind version responses to the served immutable frontend build before evaluating UI behavior.
+
+Request failure labels must identify the actual endpoint operation and describe only recovery performed by its caller; a read method alone does not establish automatic retry.
+
+Acknowledging an accepted event must retain delivery bounds even when newer pending activity replaces its generation. Persist the acceptance boundary before replacing pending identity, and clear only the acknowledged generation.
+
+Automatic protocol traffic and human actions need distinct delivery and recovery identities even when they share an endpoint. Background success cannot resolve uncertainty about a different accepted action; retain visibility of non-request failures when centralizing network errors.
