@@ -1356,8 +1356,8 @@ async fn a_busy_parent_accepts_a_merge_without_being_interrupted() {
     }
 
     assert_eq!(w.hub.merge(&child.id).await.unwrap().id, parent.id);
-    assert!(w.hub.store.archived_agents().unwrap().iter().any(|agent| agent.id == child.id));
-    assert!(!w.hub.store.pane_links().unwrap().contains_key(&child.id));
+    assert!(!w.hub.store.agent_archived(&child.id).unwrap());
+    assert!(w.hub.store.pane_links().unwrap().contains_key(&child.id));
     assert!(w.calls.lock().unwrap().injected.is_empty());
     assert!(w.calls.lock().unwrap().interrupted.is_empty());
 
@@ -1367,8 +1367,9 @@ async fn a_busy_parent_accepts_a_merge_without_being_interrupted() {
     w.harness.send(HarnessEvent::TurnFinished {
         session: parent.session_id.clone(), status: "completed".into(),
     }).unwrap();
-    assert!(settle(|| w.calls.lock().unwrap().injected.len() == 1).await);
-    assert_eq!(w.calls.lock().unwrap().injected, vec![(parent.session_id, 1)]);
+    assert!(settle(|| w.hub.store.agent_archived(&child.id).unwrap()).await);
+    assert!(w.calls.lock().unwrap().interrupted.is_empty());
+    assert!(w.hub.store.pending_context(&parent.id).unwrap()[0].2.contains("the alternative works"));
 }
 
 #[tokio::test]
@@ -1410,7 +1411,7 @@ async fn quoted_forks_keep_their_anchor_and_use_the_normal_archive_and_merge_lif
     assert!(settle(|| w.hub.store.agent(&child.id).unwrap().unwrap().status == AgentStatus::Complete).await);
     w.hub.merge(&child.id).await.unwrap();
     assert!(w.hub.snapshot(10).unwrap().quote_threads.is_empty());
-    assert!(w.calls.lock().unwrap().injected.iter().any(|(session, count)| session == &parent.session_id && *count == 1));
+    assert!(w.hub.store.pending_context(&parent.id).unwrap()[0].2.contains(&anchor.text));
     assert_eq!(w.posts.lock().unwrap().threads.len(), 1);
     let bad = QuoteAnchor { entry_id: i64::MAX, ..anchor };
     let count = w.calls.lock().unwrap().forked.len();
@@ -1451,10 +1452,7 @@ async fn a_leaf_fork_merges_its_new_exchanges_into_the_parent() {
     let merged = w.hub.merge(&child.id).await.unwrap();
 
     assert_eq!(merged.id, parent.id);
-    assert_eq!(
-        w.calls.lock().unwrap().injected,
-        vec![(parent.session_id.clone(), 1)]
-    );
+    assert!(w.hub.store.pending_context(&parent.id).unwrap()[0].2.contains("the alternate works"));
     assert!(w
         .hub
         .store
@@ -1524,7 +1522,7 @@ async fn imported_context_survives_a_normal_fork_merge() {
     w.hub.merge(&child.id).await.unwrap();
     let context = w.hub.store.merged_context(&parent.id, 0).unwrap();
     assert!(context[0].1.contains("investigate a scheduling issue"));
-    assert_eq!(w.calls.lock().unwrap().injected[0].1, 1);
+    assert!(w.hub.store.pending_context(&parent.id).unwrap()[0].2.contains("investigate a scheduling issue"));
 }
 
 #[tokio::test]

@@ -468,6 +468,7 @@ async fn agent(
         "timeline": timeline,
         "hasEarlier": has_earlier,
         "autorun": hub.conversation_autorun(&id)?,
+        "forkMerge": hub.store.fork_merge(&id)?,
         "nextActions": if hub.next_action_suggestions() { hub.next_actions(&id)? } else { None },
         "delivery": agent.delivery(),
     }))).into_response())
@@ -1165,10 +1166,11 @@ async fn merge(
     Json(body): Json<MergeBody>,
 ) -> Result<Json<serde_json::Value>, Failed> {
     let destination = match body.into {
-        Some(target) => hub.merge_into(&body.agent, &target, body.archive)?,
+        Some(ref target) => hub.merge_into(&body.agent, target, body.archive)?,
         None => hub.merge(&body.agent).await?,
     };
-    Ok(Json(json!({ "agent": destination })))
+    let queued = body.into.is_none() && hub.store.fork_merge(&body.agent)?.is_some_and(|intent| intent.state == "queued");
+    Ok(Json(json!({ "agent": destination, "queued": queued })))
 }
 
 #[derive(Deserialize)]

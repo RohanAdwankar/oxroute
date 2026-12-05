@@ -900,7 +900,8 @@ export default function Home() {
 
   const mergePane = (index: number, agent: string) =>
     run(async () => {
-      const { agent: parent } = await api.merge(agent);
+      const { agent: parent, queued } = await api.merge(agent);
+      if (queued) return;
       setPanes((current) => {
         const parentAt = current.indexOf(parent.id);
         if (parentAt >= 0) return current.filter((_, at) => at !== index);

@@ -19,6 +19,8 @@ use crate::model::{
 use crate::tags::Board;
 
 mod focus;
+mod fork_merges;
+pub use fork_merges::ForkMerge;
 mod profiler;
 pub use profiler::{DevelopmentTrace,TraceContributor,TraceMilestone,TraceWait};
 mod dm_inbox;
@@ -1109,7 +1111,8 @@ impl Store {
 
     pub fn save_active_turn(&self, turn: &ActiveTurn) -> Result<()> {
         self.with(|c| {
-            c.execute(
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
                 "INSERT OR REPLACE INTO active_turns
                  (agent_id, session_id, turn_id, artifact_dir, target)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -1121,6 +1124,8 @@ impl Store {
                     serde_json::to_string(&turn.target)?,
                 ],
             )?;
+            tx.execute("DELETE FROM kv WHERE key GLOB 'fork-admission:*' AND json_extract(value,'$.agent')=?1 AND json_extract(value,'$.stage')='starting'", [&turn.agent_id])?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -1619,12 +1624,15 @@ impl Store {
 
     pub fn copy_timeline(&self, from: &str, to: &str) -> Result<()> {
         self.with(|c| {
-            c.execute(
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
                 "INSERT INTO entries (agent_id, at, kind, text, detail, output, item_id, origin, reaction, reaction_sent, slack_url)
                  SELECT ?2, at, kind, text, detail, output, item_id, origin, reaction, reaction_sent, slack_url
                  FROM entries WHERE agent_id = ?1 ORDER BY id",
                 params![from, to],
             )?;
+            tx.execute("INSERT INTO pending_context(agent_id,ordinal,question,answer) SELECT ?2,ordinal,question,answer FROM pending_context WHERE agent_id=?1", params![from,to])?;
+            tx.commit()?;
             Ok(())
         })
     }

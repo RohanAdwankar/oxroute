@@ -318,6 +318,7 @@ export type DiagramEdit =
   | { op: "removeEdge"; from: string; to: string };
 
 export interface AgentView {
+  forkMerge?: { childId: string; parentId: string; state: "queued" | "done" | "failed"; error: string | null } | null;
   autorun?: boolean | null;
   nextActions?: { recommendationId?: number; entryId: number; actions: { label: string; message: string }[] } | null;
   hasEarlier?: boolean;
