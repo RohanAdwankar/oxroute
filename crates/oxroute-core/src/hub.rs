@@ -3760,7 +3760,7 @@ impl Hub {
             created_at,
             updated_at: now(),
         };
-        self.store.save_task(&task)?;
+        self.store.save_task_checked(&task,current)?;
         if current.agent_id != task.agent_id {
             self.copy_task_uploads(&task).await?;
         }

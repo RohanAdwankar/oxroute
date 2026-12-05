@@ -57,6 +57,10 @@ impl Store {
         })
     }
 
+    pub fn native_work_request(&self, actor: &str, id: &str) -> Result<Value> {
+        self.read(|c| Ok(serde_json::from_str(&saved(c, actor, id)?.0)?))
+    }
+
     /// Task mutation, author-correct note and verified saved-record receipt commit together.
     pub fn native_work_track(
         &self,
@@ -76,8 +80,8 @@ impl Store {
                 tx.execute("INSERT INTO tasks(id,text,status,blocked_by_task_id,agent_id,position,images,created_at,updated_at,parent_task_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task.id,task.text,task.status.as_str(),task.blocked_by_task_id,task.agent_id,task.position,serde_json::to_string(&task.images)?,task.created_at,task.updated_at,task.parent_task_id])?;
             } else if let Some(previous)=previous {
                 anyhow::ensure!(previous.agent_id==task.agent_id,"task updates must preserve existing ownership");
-                let changed=tx.execute("UPDATE tasks SET text=?1,status=?2,blocked_by_task_id=?3,parent_task_id=?4,updated_at=?5 WHERE id=?6 AND agent_id=?7 AND updated_at=?8",params![task.text,task.status.as_str(),task.blocked_by_task_id,task.parent_task_id,task.updated_at,task.id,previous.agent_id,previous.updated_at])?;
-                anyhow::ensure!(changed==1,"task changed since inspection; inspect it before a new operation");
+                anyhow::ensure!(Self::task_matches(&tx,previous)?,"task changed since inspection; inspect it before a new operation");
+                tx.execute("UPDATE tasks SET text=?1,status=?2,blocked_by_task_id=?3,parent_task_id=?4,updated_at=?5 WHERE id=?6",params![task.text,task.status.as_str(),task.blocked_by_task_id,task.parent_task_id,task.updated_at,task.id])?;
             }
             let task_json:String=tx.query_row("SELECT json_object('id',id,'text',text,'status',status,'agentId',agent_id,'parentTaskId',parent_task_id,'blockedByTaskId',blocked_by_task_id,'updatedAt',updated_at) FROM tasks WHERE id=?1",[&task.id],|r|r.get(0)).optional()?.context("task no longer exists")?;
             let mut task_value=serde_json::from_str::<Value>(&task_json)?;
@@ -122,5 +126,123 @@ impl Store {
             tx.commit()?;
             Ok(receipt)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn task(id: &str) -> TaskItem {
+        TaskItem {
+            id: id.into(),
+            text: "Tracked outcome".into(),
+            status: TaskStatus::Incomplete,
+            parent_task_id: String::new(),
+            blocked_by_task_id: String::new(),
+            agent_id: "source".into(),
+            position: 1.0,
+            images: vec![],
+            created_at: 1.0,
+            updated_at: 1.0,
+        }
+    }
+    fn apply_native(store: &Store, next: &TaskItem, previous: &TaskItem) -> Result<Value> {
+        let operation = store.native_work_prepare("source", &next.id, &json!({"task":next.id}))?;
+        store.native_work_track(
+            "source",
+            operation["operationId"].as_str().unwrap(),
+            next,
+            Some(previous),
+            false,
+            None,
+        )
+    }
+    #[test]
+    fn task_graph_guard_serializes_mixed_writers() {
+        for native_first in [true, false] {
+            for parent in [true, false] {
+                let store = Store::in_memory().unwrap();
+                let first = task("first");
+                let second = task("second");
+                store.save_task(&first).unwrap();
+                store.save_task(&second).unwrap();
+                let mut forward = first.clone();
+                let mut backward = second.clone();
+                if parent {
+                    forward.parent_task_id = second.id.clone();
+                    backward.parent_task_id = first.id.clone();
+                } else {
+                    forward.status = TaskStatus::Blocked;
+                    forward.blocked_by_task_id = second.id.clone();
+                    backward.status = TaskStatus::Blocked;
+                    backward.blocked_by_task_id = first.id.clone();
+                }
+                if native_first {
+                    apply_native(&store, &forward, &first).unwrap();
+                    assert!(store.save_task_checked(&backward, &second).is_err());
+                } else {
+                    store.save_task_checked(&forward, &first).unwrap();
+                    assert!(apply_native(&store, &backward, &second).is_err());
+                }
+                assert!(
+                    store.save_task(&backward).is_err(),
+                    "all Store graph writes use the same transactional invariant"
+                );
+                let current = store.tasks().unwrap();
+                let second = current.iter().find(|t| t.id == second.id).unwrap();
+                assert!(second.parent_task_id.is_empty() && second.blocked_by_task_id.is_empty());
+            }
+        }
+    }
+    #[test]
+    fn task_snapshot_guard_preserves_same_timestamp_changes() {
+        let store = Store::in_memory().unwrap();
+        let previous = task("retained");
+        store.save_task(&previous).unwrap();
+        let mut approved = previous.clone();
+        approved.status = TaskStatus::Complete;
+        approved.text = "Approved outcome".into();
+        approved.agent_id = "assigned-owner".into();
+        store.save_task(&approved).unwrap();
+        let mut stale = previous.clone();
+        stale.status = TaskStatus::Done;
+        assert!(apply_native(&store, &stale, &previous).is_err());
+        assert!(store.save_task_checked(&stale, &previous).is_err());
+        let current = &store.tasks().unwrap()[0];
+        assert_eq!(current.status, TaskStatus::Complete);
+        assert_eq!(current.agent_id, approved.agent_id);
+        assert_eq!(current.text, approved.text);
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    #[test]
+    fn task_graph_install_preserves_existing_rows_and_unrelated_edits() {
+        let path = std::env::temp_dir().join(crate::model::new_id("task-graph-store"));
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            migrate(&c).unwrap();
+            c.execute("INSERT INTO tasks(id,text,status,created_at,updated_at,parent_task_id) VALUES('retained','Retained source','incomplete',1,1,'missing-source')",[]).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let before = store.tasks().unwrap()[0].clone();
+        assert_eq!(before.parent_task_id, "missing-source");
+        let mut edited = before.clone();
+        edited.text = "Updated source label".into();
+        store.save_task_checked(&edited, &before).unwrap();
+        assert_eq!(
+            store.tasks().unwrap()[0].parent_task_id,
+            before.parent_task_id,
+            "unrelated edits retain historical data"
+        );
+        let mut repaired = edited.clone();
+        repaired.parent_task_id.clear();
+        store.save_task_checked(&repaired, &edited).unwrap();
+        assert!(store.tasks().unwrap()[0].parent_task_id.is_empty());
+        drop(store);
+        std::fs::remove_file(path).unwrap();
     }
 }
