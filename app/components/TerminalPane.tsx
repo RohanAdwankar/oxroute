@@ -54,7 +54,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
           .catch(error => { if (live) setError(String(error)); });
         return sending;
       };
-      const send = (data: string) => token() && enqueue(`/${id}/input`, { controller: token(), data });
+      const send = (data: string, automated = false) => token() && enqueue(`/${id}/input`, { controller: token(), data, automated });
       let pendingInput = "";
       let writing = false;
       const flushInput = async () => {
@@ -127,11 +127,14 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       const inputEvents = ["keydown", "keypress", "input", "paste"];
       const element = host.current;
       for (const event of inputEvents) element.addEventListener(event, markInput, true);
-      const input = terminal.onData(data => { if (!replaying || userInput) { pendingInput += data; void flushInput(); } });
+      const input = terminal.onData(data => {
+        if (userInput) { pendingInput += data; void flushInput(); }
+        else if (!replaying) void send(data, true);
+      });
       const binary = terminal.onBinary(data => {
         if (replaying && !userInput) return;
         if (pendingInput) { const text = pendingInput; pendingInput = ""; void send(text); }
-        if (token()) void enqueue(`/${id}/input`, { controller: token(), data, binary: true });
+        if (token()) void enqueue(`/${id}/input`, { controller: token(), data, binary: true, automated: !userInput });
       });
       const resize = () => {
         // Keep xterm's mouse coordinates unzoomed and scale its font instead.

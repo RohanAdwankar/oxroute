@@ -2050,6 +2050,26 @@ impl Hub {
         self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, Some((receipt, notice, false)), TurnOrigin::Event).await
     }
 
+    /// Background observations wait for idle and cannot cross a human stop.
+    /// The caller retains its event until this returns true or commits a receipt.
+    pub async fn wake_once_if_idle(self: &Arc<Self>, agent_id: &str, receipt: &str, prompt: &str, notice: &str, epoch: Option<&str>) -> Result<bool> {
+        let admission = self.admit(agent_id, "background observation").await?;
+        let lock = self.lock_for(agent_id).await;
+        let Ok(_held) = lock.try_lock() else { return Ok(false); };
+        if self.store.get(receipt)?.is_some() { return Ok(true); }
+        let agent = self.store.agent(agent_id)?.context("no such agent")?;
+        if self.store.get(&format!("quiet-stop:{agent_id}"))?.as_deref() != epoch
+            || agent.stall_reason.as_deref() == Some("stopped")
+            || self.store.agent_archived(agent_id)? {
+            self.store.set(receipt, "cancelled")?;
+            return Ok(true);
+        }
+        admission.starting()?;
+        let target = self.home_target(agent_id).await;
+        self.run_turn(&agent, vec![TurnInput::text(prompt)], None, target, None, Some((receipt, notice, false)), TurnOrigin::Event).await?;
+        Ok(true)
+    }
+
     async fn run_turn(
         self: &Arc<Self>,
         agent: &Agent,
