@@ -20,6 +20,7 @@ import { DRAFT_CHANGED, draftFor, keepDraft, diffsFor, keepDiffs, type DiffQuote
 import {acceptsInboxDrop,inboxDrop,inboxQuoteKey} from "../lib/inbox-context";
 import {acceptsTaskDrop,taskDrop,taskQuoteKey} from "../lib/task-context";
 import { speak, useDictation } from "../lib/dictation";
+import { withoutFillers } from "../lib/fillers";
 import { usePinnedMessages } from "../lib/pinned-messages";
 import DiffAttachment from "./DiffAttachment";
 import { TagEditor, tagChange } from "./Tags";
@@ -285,7 +286,10 @@ export function AgentPanel({
   const [talking, setTalking] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const spoken = useRef(0);
-  const voice = useDictation(text => talking ? sayImmediately(text, [], working) : setDraft(current => [current, text].filter(Boolean).join(" ")), speaking);
+  const voice = useDictation(heard => {
+    const text = withoutFillers(heard);
+    if (text) talking ? sayImmediately(text, [], working) : setDraft(current => [current, text].filter(Boolean).join(" "));
+  }, speaking);
   const talk = (on: boolean) => {
     spoken.current = view.timeline.findLast(entry => entry.kind === "said")?.id ?? 0;
     if (!on) { speechSynthesis.cancel(); setSpeaking(false); }
