@@ -4775,3 +4775,23 @@ async fn an_empty_fork_can_merge_without_history_injection_support() {
     assert!(w.hub.store.agent_archived(&child.id).unwrap());
     assert!(w.calls.lock().unwrap().injected.is_empty());
 }
+
+#[tokio::test]
+async fn native_coordination_preserves_stopped_recipients_for_both_delivery_modes() {
+    let w=world(Mode::Ask,false).await;
+    let focus=w.hub.ensure_focus_agent().await.unwrap();
+    let mut recipient=w.hub.create_agent(None).unwrap();
+    recipient.stall_reason=Some("stopped".into());
+    w.hub.store.save_agent(&recipient).unwrap();
+    for urgent in [false,true] {
+        let request=uuid::Uuid::new_v4().to_string();
+        w.hub.send_focus_message(&focus.id,&recipient.id,"Keep the authorized outcome queued.",&request,urgent,None).await.unwrap();
+        let receipt=w.hub.focus_message_delivery(&request,&recipient.id).unwrap();
+        assert_eq!(receipt["state"],"queued");
+        assert!(receipt["reason"].as_str().unwrap().contains("explicitly stopped"));
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(w.calls.lock().unwrap().started.is_empty(),"routine and urgent coordination both await authorized resumption");
+    assert_eq!(w.hub.store.agent(&recipient.id).unwrap().unwrap().stall_reason.as_deref(),Some("stopped"));
+    assert_eq!(w.hub.store.pending_focus_messages().unwrap().len(),2);
+}
