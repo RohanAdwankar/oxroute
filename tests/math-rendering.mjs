@@ -21,6 +21,8 @@ Literal \$7, unmatched $ and `+'`$code$ \\(literal\\)`'+String.raw`.
 for(const text of [
  'Budget $4.75 hosting + $9.20 equipment + $2 support.',
  'Prices $18, $27 and $36.',
+ 'About $65 for an adult ($30 application and $35 acceptance).',
+ 'Tickets: $12 for a child (€5 fee, $7 entry) and $40 for seniors ($15 pass and $25 meal).',
  'Range $8-$14; daily $2/day +$6 reserve.',
 ]){
  const pieces=mathParts(text);assert.equal(pieces.map(part=>part.text).join(''),text);
@@ -31,6 +33,10 @@ for(const text of [
  'Budget $7 hosting then $2x+1$ and $12 support.',
 ]){
  assert.equal(mathParts(text).filter(part=>part.math!==undefined).length,text.includes('y+1')?2:1,'Currency does not consume a later math opener');
+}
+for(const text of ['Pay $65 for an adult ($30 fee and $35 tax) but $x^2$ is math.','Fee $5 for a child ($3 and $2) plus $a+b$.']){
+ const found=mathParts(text).filter(part=>part.math!==undefined).map(part=>part.math);
+ assert.equal(found.length,1,'Currency in prose never pairs into math beside real math');assert.ok(/^(x\^2|a\+b)$/.test(found[0]));
 }
 for(const expression of ['$2+3$','$2 x$','$2 x $','$ 2 + 3 $','$2xy$3','$2 cost$3','$2 cost $now',String.raw`$2 \mathrm{cost} $`,String.raw`$2 \mathrm{cost} $3`])assert.equal(mathParts(expression).filter(part=>part.math!==undefined).length,1,'Numeric inline math remains supported');
 const parts=mathParts(source);

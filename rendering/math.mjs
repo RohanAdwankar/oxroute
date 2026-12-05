@@ -22,7 +22,7 @@ export function mathParts(source,escapeCurrency=false){
     if(item.display===null)continue;
     const start=base+item.start.n,end=base+item.end.n,after=text[end]??"",body=item.math;
     const amount=!item.display&&text[start]==='$'&&/^[+−-]?(?:\d|\.\d)/.test(body)&&!body.includes('\\');
-    const currency=amount&&((/\d/.test(after)&&(/\s$/.test(body)||/[+*/,:−-]$/.test(body)))||(/\S/.test(after)&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&text.indexOf('$',end+1)!==-1));
+    const currency=amount&&((/\d/.test(after)&&(/\s$/.test(body)||/[+*/,:−-]$/.test(body)||/\p{L}{2}\s+\p{L}/u.test(body)))||(/\S/.test(after)&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&text.indexOf('$',end+1)!==-1));
     if(currency){
      // Reconsider the next delimiter so a later formula remains independent.
      plain(text.slice(offset,start)+(escapeCurrency?'\\$':'$'));offset=start+1;retry=true;break;
