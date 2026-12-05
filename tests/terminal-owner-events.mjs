@@ -92,5 +92,14 @@ try {
  await api('/api/terminals/'+created.terminal.id+'/input',{agentId:second.id,data:"for i in 1 2 3 4 5 6; do printf '.'; sleep 1; done; printf 'completed\\n'\r"});
  await until(()=>turns.length===outputBefore+1,'Quiet output did not wake idle owner');
  finish(turns.at(-1).threadId,'Output observed');await settled(second.id);await pause(4000);assert.equal(turns.length,outputBefore+1,'Output burst must be coalesced');
- console.log(JSON.stringify({passed:true,root,activeOwnerPreserved:true,humanInputCoalesced:true,sensitiveInputExcluded:true,outputAndCompletionObserved:true,restartDedup:true,stoppedOwnerPreserved:true,cooldownMs,interrupts}));
+ const resumed=await api('/api/agents',{});await working(resumed);
+ const resTerminal=(await api('/api/terminals',{agentId:resumed.id})).terminal;
+ const resPath='/api/terminals/'+resTerminal.id,resController=(await api(resPath+'/claim',{})).controller;
+ await pause(3000);await api(resPath+'/input',{controller:resController,data:'\r'});
+ assert.equal((await api('/api/interrupt',{agent:resumed.id})).stopped,true);await settled(resumed.id);
+ const resumedThread=await working(resumed);await api(resPath+'/input',{controller:resController,data:"printf 'new activity\\n'\r"});
+ const resumedBefore=turns.length;finish(resumedThread,'Explicitly resumed work finished');await settled(resumed.id);
+ await until(()=>turns.length===resumedBefore+1,'Old stop epoch discarded fresh activity after explicit resumption');
+ finish(turns.at(-1).threadId,'Fresh activity inspected');await settled(resumed.id);
+ console.log(JSON.stringify({passed:true,root,activeOwnerPreserved:true,humanInputCoalesced:true,sensitiveInputExcluded:true,outputAndCompletionObserved:true,restartDedup:true,stoppedOwnerPreserved:true,cooldownMs,resumedActivityPreserved:true,interrupts}));
 } finally {await stop();for(const socket of rpc.clients)socket.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));}
