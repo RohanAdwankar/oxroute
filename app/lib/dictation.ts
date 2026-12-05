@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 type Recognition = { continuous: boolean; interimResults: boolean; lang: string; onstart: () => void; onspeechend: () => void; onerror: (event: { error: string }) => void; onresult: (event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void; onend: () => void; start(): void; abort(): void };
 type Constructor = new () => Recognition;
 
-/** Speech to text through the browser's own recognizer; each finished phrase goes to `onText`. Listening pauses while `hold` is true. */
+const TURN_END_MS = 2500;
+
+/** Speech to text through the browser's own recognizer; finished phrases are joined and sent to `onText` once speech has been quiet for `TURN_END_MS`. Listening pauses while `hold` is true. */
 export function useDictation(onText: (text: string) => void, hold = false) {
   const [listening, setListening] = useState(false);
   const [status, setStatus] = useState("");
@@ -20,12 +22,22 @@ export function useDictation(onText: (text: string) => void, hold = false) {
   const global = typeof window === "undefined" ? {} : (window as unknown as Record<string, Constructor | undefined>);
   const Speech = global.SpeechRecognition ?? global.webkitSpeechRecognition;
 
+  const pending = useRef("");
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const flush = useCallback(() => {
+    clearTimeout(flushTimer.current);
+    const text = pending.current;
+    pending.current = "";
+    if (text) sink.current(text);
+  }, []);
+
   const stop = useCallback(() => {
+    flush();
     clearTimeout(timer.current);
     const recognition = session.current;
     session.current = null;
     recognition?.abort();
-  }, []);
+  }, [flush]);
   const fail = useCallback((message: string) => {
     enabled.current = false;
     stop();
@@ -72,8 +84,10 @@ export function useDictation(onText: (text: string) => void, hold = false) {
         const text = results[i][0].transcript.trim();
         if (!text) continue;
         setStatus(results[i].isFinal ? "Listening…" : text);
-        if (results[i].isFinal) { finalized = true; sink.current(text); }
+        if (results[i].isFinal) { finalized = true; pending.current = [pending.current, text].filter(Boolean).join(" "); }
       }
+      clearTimeout(flushTimer.current);
+      if (pending.current) flushTimer.current = setTimeout(flush, TURN_END_MS);
     };
     recognition.onend = () => {
       if (session.current !== recognition) return;
@@ -84,7 +98,7 @@ export function useDictation(onText: (text: string) => void, hold = false) {
     };
     try { recognition.start(); }
     catch (cause) { fail(`Speech recognition could not start: ${cause instanceof Error ? cause.message : String(cause)}`); }
-  }, [Speech, fail]);
+  }, [Speech, fail, flush]);
   const resume = useRef(start);
   resume.current = start;
   const toggle = useCallback((on: boolean) => {
