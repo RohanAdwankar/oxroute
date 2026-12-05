@@ -307,8 +307,10 @@ impl Hub {
         let supported=self.harness(agent.backend).capabilities().steer;
         delivery["steeringSupported"]=serde_json::json!(supported);
         delivery["recipientTitle"]=serde_json::json!(agent.name);
-        if delivery["state"]=="queued"&&delivery["urgent"]==true {
-            delivery["reason"]=serde_json::json!(if agent.stall_reason.as_deref()==Some("stopped") {"Recipient was explicitly stopped; waiting for authorized resumption"}else if !supported {"Runtime does not support active-turn steering; delivery remains queued"}else{"Waiting for runtime turn readiness or idle delivery"});
+        if delivery["state"]=="queued"&&agent.stall_reason.as_deref()==Some("stopped") {
+            delivery["reason"]=serde_json::json!("Recipient was explicitly stopped; waiting for authorized resumption");
+        }else if delivery["state"]=="queued"&&delivery["urgent"]==true {
+            delivery["reason"]=serde_json::json!(if !supported {"Runtime does not support active-turn steering; delivery remains queued"}else{"Waiting for runtime turn readiness or idle delivery"});
         }
         Ok(delivery)
     }
@@ -333,12 +335,12 @@ impl Hub {
         for message in self.store.pending_focus_messages()? {
             let job=format!("message:{}",message.id);
             if !self.focus_jobs.lock().await.insert(job.clone()) {continue;}
+            let agent=self.store.agent(&message.target)?.context("recipient missing")?;
+            if agent.stall_reason.as_deref()==Some("stopped") {
+                self.focus_jobs.lock().await.remove(&job);continue;
+            }
             if message.urgent {
                 if self.store.get(&format!("focus-steering:{}",message.id))?.is_some() {
-                    self.focus_jobs.lock().await.remove(&job);continue;
-                }
-                let agent=self.store.agent(&message.target)?.context("recipient missing")?;
-                if agent.stall_reason.as_deref()==Some("stopped") {
                     self.focus_jobs.lock().await.remove(&job);continue;
                 }
                 if agent.status==AgentStatus::Working&&self.harness(agent.backend).capabilities().steer {
@@ -362,7 +364,7 @@ impl Hub {
                             hub.store.finish_focus_message(&message.id)?;return Ok(());
                         }
                         let agent=hub.store.agent(&message.target)?.context("recipient missing")?;
-                        if message.urgent&&agent.stall_reason.as_deref()==Some("stopped") {return Ok(());}
+                        if agent.stall_reason.as_deref()==Some("stopped") {return Ok(());}
                         anyhow::ensure!(agent.status!=AgentStatus::Working,"recipient still has an active turn");
                         if hub.home_binding(&agent.id).is_none() {hub.store.set(&format!("focus-local-origin:{}",agent.id),"true")?;}
                         let prompt=hub.focus_message_prompt(&message)?;
