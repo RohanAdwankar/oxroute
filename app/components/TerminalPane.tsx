@@ -6,19 +6,48 @@ import { Icon } from "./Icon";
 import { terminalFontScale, textScale } from "../lib/keys";
 
 export interface TerminalInfo { id: string; name: string; pending: string[]; granted: string[]; agentId?: string; sharedShell?: boolean; following?: boolean; followAgentId?: string }
+function terminalOperation(path: string, method: string) {
+  const action = path.split("?")[0].split("/")[2];
+  return ({ input: "Terminal input", history: "Terminal history", resize: "Terminal resize", scroll: "Terminal scroll", consent: "Terminal access", follow: "Terminal priority", claim: "Terminal control", execute: "Terminal command" } as Record<string, string>)[action] ?? (method === "DELETE" ? "End terminal" : method === "GET" ? "Terminal output" : "Open terminal");
+}
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 export async function terminalApi<T>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/terminals${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  const verb = body ? method : "GET";
+  const operation = terminalOperation(path, verb);
+  let response: Response;
+  try {
+    response = await fetch(`/api/terminals${path}`, { signal, ...(body ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : { cache: "no-store" }) });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error(`${operation}: connection lost. ${verb === "GET" ? "Reconnecting." : "Delivery is unconfirmed; inspect the terminal before retrying."}`, { cause: error });
+  }
+  const result = await response.json().catch(() => { throw new Error(`${operation}: invalid response (HTTP ${response.status}).`); });
+  if (!response.ok) throw new Error(`${operation}: ${result.error ?? `HTTP ${response.status}`}`);
   return result;
 }
 export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents: Agent[]; handle: ReactNode; onEnd: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const [info, setInfo] = useState<TerminalInfo>({ id, name: "Terminal", pending: [], granted: [] });
   const [error, setError] = useState("");
-  const [streamError, setStreamError] = useState("");
+  const [requestErrors, setRequestErrors] = useState<Record<string, string>>({});
+  const requestGenerations = useRef<Record<string, number>>({});
+  const request = useCallback(async <T,>(path: string, body?: object, method = "POST", signal?: AbortSignal): Promise<T> => {
+    const operation = terminalOperation(path, body ? method : "GET");
+    const generation = requestGenerations.current[operation] = (requestGenerations.current[operation] ?? 0) + 1;
+    try {
+      const result = await terminalApi<T>(path, body, method, signal);
+      setRequestErrors(current => {
+        if (requestGenerations.current[operation] !== generation || !(operation in current)) return current;
+        const next = { ...current }; delete next[operation]; return next;
+      });
+      return result;
+    } catch (error) {
+      if (!signal?.aborted) setRequestErrors(current => requestGenerations.current[operation] === generation ? { ...current, [operation]: message(error) } : current);
+      throw error;
+    }
+  }, []);
   const token = useCallback(() => localStorage.getItem(`oxroute.terminal.${id}`) ?? "", [id]);
-  const decide = (agentId: string, allow: boolean) => terminalApi<TerminalInfo>(`/${id}/consent`, { controller: token(), agentId, allow }).then(setInfo).catch(error => setError(String(error)));
+  const decide = (agentId: string, allow: boolean) => request<TerminalInfo>(`/${id}/consent`, { controller: token(), agentId, allow }).then(setInfo).catch(() => {});
   useEffect(() => {
     let live = true;
     const controller = new AbortController();
@@ -50,8 +79,8 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       history.open(historyElement);
       let sending = Promise.resolve();
       const enqueue = (path: string, body: object) => {
-        sending = sending.then(async () => { if (live) await terminalApi(path, body, "POST", controller.signal); })
-          .catch(error => { if (live) setError(String(error)); });
+        sending = sending.then(async () => { if (live) await request(path, body, "POST", controller.signal); })
+          .catch(() => {});
         return sending;
       };
       const send = (data: string, automated = false) => token() && enqueue(`/${id}/input`, { controller: token(), data, automated });
@@ -90,7 +119,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
         loadingHistory = true;
         const current = generation;
         try {
-          const snapshot = await terminalApi<{ text: string; alternate: boolean }>(`/${id}/history`, undefined, "GET", controller.signal);
+          const snapshot = await request<{ text: string; alternate: boolean }>(`/${id}/history`, undefined, "GET", controller.signal);
           if (!live || current !== generation) return;
           if (snapshot.alternate) {
             const key = pendingScroll < 0 ? "A" : "B";
@@ -109,7 +138,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
           liveElement.style.visibility = "hidden";
           historyElement.style.visibility = "visible";
           history.focus();
-        } catch (error) { if (live) setError(String(error)); }
+        } catch { /* Request failure remains attached to its operation. */ }
         finally { pendingScroll = 0; loadingHistory = false; }
       };
       terminal.attachCustomWheelEventHandler(event => {
@@ -143,7 +172,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
         terminal.options.fontSize = history.options.fontSize = 13 * scale * Number(terminalFontScale.get()) / 100 * Number(textScale.get()) / 100;
         fit.fit();
         history.resize(terminal.cols, terminal.rows);
-        if (token()) void terminalApi(`/${id}/resize`, { controller: token(), rows: terminal.rows, cols: terminal.cols }).catch(error => setStreamError(String(error)));
+        if (token()) void request(`/${id}/resize`, { controller: token(), rows: terminal.rows, cols: terminal.cols }).catch(() => {});
       };
       const unsubscribeFont = terminalFontScale.subscribe(resize);
       const unsubscribeText = textScale.subscribe(resize);
@@ -154,35 +183,34 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       let timer: ReturnType<typeof setTimeout>;
       const poll = async () => {
         try {
-          const result = await terminalApi<{ terminal: TerminalInfo; bytes: number[]; end: number; reset: boolean }>(`/${id}?after=${after}&wait=true`, undefined, "GET", controller.signal);
+          const result = await request<{ terminal: TerminalInfo; bytes: number[]; end: number; reset: boolean }>(`/${id}?after=${after}&wait=true`, undefined, "GET", controller.signal);
           if (!live) return;
           if (result.terminal.agentId && !token()) {
-            const owner = await terminalApi<{ controller: string }>(`/${id}/claim`, {}, "POST", controller.signal);
+            const owner = await request<{ controller: string }>(`/${id}/claim`, {}, "POST", controller.signal);
             if (!live) return;
             localStorage.setItem(`oxroute.terminal.${id}`, owner.controller);
-            void terminalApi(`/${id}/resize`, { controller: owner.controller, rows: terminal.rows, cols: terminal.cols }).catch(error => setStreamError(String(error)));
+            void request(`/${id}/resize`, { controller: owner.controller, rows: terminal.rows, cols: terminal.cols }).catch(() => {});
           }
           setInfo(current => JSON.stringify(current) === JSON.stringify(result.terminal) ? current : result.terminal);
           if (result.reset) { replaying = true; terminal.reset(); }
           if (result.bytes.length) await new Promise<void>(resolve => terminal.write(new Uint8Array(result.bytes), resolve));
           replaying = false;
-          setStreamError("");
           after = result.end;
           if (live) timer = setTimeout(poll, 0);
-        } catch (error) { if (live) { setStreamError(String(error)); timer = setTimeout(poll, 200); } }
+        } catch { if (live) timer = setTimeout(poll, 200); }
       };
       void poll();
       dispose = () => { clearTimeout(timer); theme.disconnect(); observer.disconnect(); unsubscribeFont(); unsubscribeText(); input.dispose(); binary.dispose(); historyInput.dispose(); historyScroll.dispose(); terminal.dispose(); history.dispose(); liveElement.remove(); historyElement.remove(); for (const event of inputEvents) element.removeEventListener(event, markInput, true); };
-    })().catch(error => setError(String(error)));
+    })().catch(error => { if (live) setError(message(error)); });
     return () => { live = false; controller.abort(); dispose(); };
-  }, [id, token]);
+  }, [id, token, request]);
   const name = (id: string) => agents.find(agent => agent.id === id)?.name ?? id;
   return <section data-terminal-pane={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper text-ink">
     <header data-pane-header className="flex min-h-[var(--bar)] shrink-0 items-center gap-2 border-b border-rule px-2">
       {handle}<Icon name="terminal" size={14} /><span data-pane-title className="min-w-0 flex-1 truncate text-[13px]">{info.name}</span>
-      {info.sharedShell && <button type="button" aria-label="Follow agent" aria-pressed={!!info.following} title={info.following ? "Agent priority · click for user priority" : "User priority · click to follow agent"} className={`cursor-pointer ${info.following ? "text-ink" : "text-faint hover:text-ink"}`} onClick={() => void terminalApi<TerminalInfo>(`/${id}/follow`, { controller: token(), enabled: !info.following }).then(info => { setInfo(info); setError(""); }).catch(error => setError(String(error)))}><Icon name="thread" size={14} /></button>}
+      {info.sharedShell && <button type="button" aria-label="Follow agent" aria-pressed={!!info.following} title={info.following ? "Agent priority · click for user priority" : "User priority · click to follow agent"} className={`cursor-pointer ${info.following ? "text-ink" : "text-faint hover:text-ink"}`} onClick={() => void request<TerminalInfo>(`/${id}/follow`, { controller: token(), enabled: !info.following }).then(info => { setInfo(info); setError(""); }).catch(() => {})}><Icon name="thread" size={14} /></button>}
       <button title="End terminal session" aria-label="End terminal session" className="cursor-pointer text-faint hover:text-ink" onClick={() => {
-        if (confirm("End this terminal session and its running shell?")) void terminalApi(`/${id}`, { controller: token() }, "DELETE").then(onEnd).catch(error => setError(String(error)));
+        if (confirm("End this terminal session and its running shell?")) void request(`/${id}`, { controller: token() }, "DELETE").then(onEnd).catch(() => {});
       }}><Icon name="stop" size={13} /></button>
     </header>
     {info.pending.map(agent => <div key={agent} role="alertdialog" aria-label="Terminal access request" className="flex flex-wrap items-center gap-2 bg-card px-3 py-2 text-[12px]">
@@ -191,7 +219,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       <button className="cursor-pointer" onClick={() => void decide(agent, false)}>Deny</button>
     </div>)}
     {info.granted.map(agent => <div key={agent} className="flex items-center gap-2 px-2 text-[11px] text-faint"><span>{name(agent)} can write</span><button className="cursor-pointer" onClick={() => void decide(agent, false)}>Revoke</button></div>)}
-    {(error || streamError) && <p role="alert" className="px-2 text-[12px] text-hold">{error || streamError}</p>}
+    {[error, ...Object.values(requestErrors)].filter(Boolean).map(text => <p key={text} role="alert" className="break-words px-2 text-[12px] text-hold">{text}</p>)}
     <div ref={host} aria-label="Interactive terminal" className="min-h-0 flex-1 overflow-hidden bg-paper p-1 text-ink" />
   </section>;
 }
