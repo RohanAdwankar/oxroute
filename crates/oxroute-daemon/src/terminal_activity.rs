@@ -41,6 +41,9 @@ impl Terminals {
             None => true,
         };
         if accepted {
+            if record.activity.pending.is_some() {
+                record.activity.last_notice = now();
+            }
             record.activity.pending = Some(self.activity_event(&record.terminal.agent_id, true)?);
             self.save_activity(&records)?;
         } else if let Some(event) = record.activity.pending.as_mut().filter(|event| !event.human) {
@@ -130,11 +133,11 @@ impl Terminals {
                     Ok(true) => {
                         let mut records = state.records.lock().unwrap();
                         if let Some(current) = records.iter_mut().find(|r| r.terminal.id == terminal_id) {
+                            current.activity.last_notice = now();
                             if current.activity.pending.as_ref().is_some_and(|p| p.id == event.id) {
                                 current.activity.pending = None;
-                                current.activity.last_notice = now();
-                                if let Err(error) = state.save_activity(&records) { tracing::warn!(%error, "Could not acknowledge terminal activity"); }
                             }
+                            if let Err(error) = state.save_activity(&records) { tracing::warn!(%error, "Could not acknowledge terminal activity"); }
                         }
                     }
                     Ok(false) => {}

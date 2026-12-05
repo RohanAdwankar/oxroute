@@ -10,7 +10,7 @@ assert.ok(process.env.TEST_DAEMON);
 await mkdir(resolve('.tmp'),{recursive:true});const root=await mkdtemp(resolve('.tmp/terminal-events-'));
 const pause=ms=>new Promise(done=>setTimeout(done,ms));
 const listen=server=>new Promise(done=>server.listen(0,'127.0.0.1',()=>done(server.address().port)));
-const until=async(check,label)=>{for(let n=0;n<240;n++){if(await check())return;await pause(50);}assert.fail(label);};
+const until=async(check,label,timeout=12000)=>{for(let n=0;n<timeout/50;n++){if(await check())return;await pause(50);}assert.fail(label);};
 const transport=createServer(),rpc=new WebSocketServer({server:transport}),rpcPort=await listen(transport);
 const sessions=new Map(),turns=[];let serial=0,interrupts=0;
 const send=(socket,method,params)=>{if(socket.readyState===1)socket.send(JSON.stringify({method,params}));};
@@ -70,14 +70,17 @@ try {
  finish(thread,'Waiting task inspected');await until(()=>turns.length===before+1,'Terminal did not wake idle owner');
  const wake=turns.at(-1);const text=JSON.stringify(wake.input);
  assert.match(text,/Terminal activity/);assert.ok(!text.includes('private-authentication-value'),'Wake must not contain sensitive stdin');
+ const wakeAt=Date.now();await input("printf 'follow-up activity\\n'\r",true);
  finish(wake.threadId,'Current terminal state inspected');await settled(owner.id);
  await pause(3500);assert.equal(turns.length,before+1,'Polling must not wake itself');
  await stop();daemon=start();await healthy();await pause(3500);
  assert.equal(turns.length,before+1,'Restart must not replay acknowledged output');
  // A stopped owner receives no background wake, including after reattachment.
  await api(path+'/input',{controller,data:'',automated:true});
- await pause(30000);
- assert.equal(turns.length,before+1,'Cooldown must not replay acknowledged activity');
+ await until(()=>turns.length===before+2,'Newer pending activity was lost',45000);
+ const cooldownMs=Date.now()-wakeAt;assert.ok(cooldownMs>=30000,'Human intervention during a notice must preserve its cooldown across restart');
+ finish(turns.at(-1).threadId,'Follow-up terminal state inspected');await settled(owner.id);
+ await pause(30000);assert.equal(turns.length,before+2,'Cooldown must not replay acknowledged activity');
  await working(owner);assert.equal((await api('/api/interrupt',{agent:owner.id})).stopped,true);await settled(owner.id);
  assert.equal((await view(owner.id)).agent.stallReason,'stopped');const stoppedCount=turns.length;
  await input("printf 'later-output\\n'\r",true);await pause(3500);
@@ -89,5 +92,5 @@ try {
  await api('/api/terminals/'+created.terminal.id+'/input',{agentId:second.id,data:"for i in 1 2 3 4 5 6; do printf '.'; sleep 1; done; printf 'completed\\n'\r"});
  await until(()=>turns.length===outputBefore+1,'Quiet output did not wake idle owner');
  finish(turns.at(-1).threadId,'Output observed');await settled(second.id);await pause(4000);assert.equal(turns.length,outputBefore+1,'Output burst must be coalesced');
- console.log(JSON.stringify({passed:true,root,activeOwnerPreserved:true,humanInputCoalesced:true,sensitiveInputExcluded:true,outputAndCompletionObserved:true,restartDedup:true,stoppedOwnerPreserved:true,interrupts}));
+ console.log(JSON.stringify({passed:true,root,activeOwnerPreserved:true,humanInputCoalesced:true,sensitiveInputExcluded:true,outputAndCompletionObserved:true,restartDedup:true,stoppedOwnerPreserved:true,cooldownMs,interrupts}));
 } finally {await stop();for(const socket of rpc.clients)socket.terminate();await new Promise(done=>rpc.close(done));await new Promise(done=>transport.close(done));}
