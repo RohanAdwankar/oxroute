@@ -4,7 +4,7 @@ import {resolve,join} from 'node:path';
 import {chromium} from 'playwright';
 import {fixturePresentation} from './fixture-state.mjs';
 const base=process.env.TEST_URL||'http://127.0.0.1:14779',out=process.env.TEST_OUTPUT;
-assert.ok(out,'Private screenshot/evidence directory required');await mkdir(out,{recursive:true});
+assert.ok(out,'Private screenshot/evidence directory required');await mkdir(out,{recursive:true});await mkdir(resolve('.tmp'),{recursive:true});
 const version=(await readFile('.next/BUILD_ID','utf8')).trim();
 const extension=await mkdtemp(resolve('.tmp/merge-zoom-'));await writeFile(join(extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Merge zoom fixture',version:'1.0',permissions:['tabs'],background:{service_worker:'worker.js'}}));await writeFile(join(extension,'worker.js'),'chrome.runtime.onInstalled.addListener(()=>{});');
 const profile=await mkdtemp(resolve('.tmp/merge-profile-'));
