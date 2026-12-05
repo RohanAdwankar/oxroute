@@ -583,12 +583,19 @@ impl Session {
         Ok(PageContext { target: live.target.clone(), viewport: live.viewport, document: tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned(), url: frame_url(&tree["frameTree"]["frame"]), control })
     }
     async fn release_inputs(&mut self, owner: Option<&str>) -> Result<()> {
+        self.release_inputs_kind(owner, false).await
+    }
+    async fn release_inputs_kind(&mut self, owner: Option<&str>, pointer_only: bool) -> Result<()> {
         let owners: Vec<_> = self.held.keys().filter(|key| owner.is_none_or(|owner| *key == owner)).cloned().collect();
         let mut failure = None;
         for owner in owners {
             if let Some(events) = self.held.remove(&owner) {
                 if let Some(live) = self.live.as_mut() {
                     for event in events {
+                        if pointer_only && event["type"] == "keyUp" {
+                            self.held.entry(owner.clone()).or_default().push(event);
+                            continue;
+                        }
                         let method = if event["type"] == "keyUp" { "Input.dispatchKeyEvent" } else { "Input.dispatchMouseEvent" };
                         if let Err(error) = live.call(method, event.clone()).await {
                             self.held.entry(owner.clone()).or_default().push(event);
@@ -607,20 +614,19 @@ impl Session {
 enum ViewerInput {
     Authenticate { controller: String },
     Input { id: u64, context: PageContext, #[serde(flatten)] input: Input },
-    Release,
+    Release { #[serde(default, rename="pointerOnly")] pointer_only: bool },
 }
 async fn viewer_input(session: &mut Session, profile: PathBuf, owner: &str, context: PageContext, input: Input) -> Result<()> {
     ensure!(session.record.info.human, "Take control before interacting");
     let current = session.context(profile.clone()).await?;
     if current != context {
-        session.release_inputs(Some(owner)).await?;
         anyhow::bail!("Page changed; wait for the current view");
     }
     apply_input(session, profile, owner, input).await
 }
 async fn apply_input(session: &mut Session, profile: PathBuf, owner: &str, input: Input) -> Result<()> {
     let release = match &input {
-        Input::KeyDown { key, code, .. } => Some(json!({"type":"keyUp","key":key,"code":code,"modifiers":0,"windowsVirtualKeyCode":key_code(key)})),
+        Input::KeyDown { key, code, virtual_key_code, .. } => Some(json!({"type":"keyUp","key":key,"code":code,"modifiers":0,"windowsVirtualKeyCode":virtual_key_code})),
         Input::PointerDown { x, y, button, .. } => Some(json!({"type":"mouseReleased","x":x,"y":y,"button":button,"buttons":0,"clickCount":1})),
         _ => None,
     };
@@ -729,19 +735,22 @@ async fn screencast(
                     let tab = tabs.iter().find(|tab| tab["id"] == selected).context("No such tab")?;
                     let (mut next, _) = connect_async(tab["webSocketDebuggerUrl"].as_str().context("Missing tab socket")?).await?;
                     cdp(&mut next, &mut sequence, "Page.enable", json!({})).await?;
+                    let current = session.lock().await;
+                    if current.closed || current.control_generation != control || current.live.as_ref().is_none_or(|live| live.target != selected || live.viewport != dimensions) { continue; }
+                    // Foreground activation must share the action lock: an older
+                    // viewer setup must never reactivate a previously selected tab.
+                    cdp(&mut next, &mut sequence, "Page.bringToFront", json!({})).await?;
                     let tree = cdp(&mut next, &mut sequence, "Page.getFrameTree", json!({})).await?;
                     root_frame = tree["frameTree"]["frame"]["id"].as_str().context("Missing root frame")?.to_owned();
                     document = tree["frameTree"]["frame"]["loaderId"].as_str().context("Missing page generation")?.to_owned();
                     page_url = frame_url(&tree["frameTree"]["frame"]);
                     viewport = dimensions;
-                    // Background tabs can stop painting; stream the selected tab in front.
-                    send_cdp(&mut next, &mut sequence, "Page.bringToFront", json!({})).await?;
                     send_cdp(&mut next, &mut sequence, "Page.startScreencast", json!({"format":"jpeg","quality":75,"maxWidth":viewport.width,"maxHeight":viewport.height,"everyNthFrame":1})).await?;
                     socket = Some(next);
                     target = selected;
                     control_generation = control;
-                    pending = false;
                     latest = None;
+                    drop(current);
                 }
             }
             message = viewer.recv() => {
@@ -768,9 +777,9 @@ async fn screencast(
                                     if save { state.save().await?; }
                                     Ok(json!({"receipt":{"id":receipt,"error":result.err().map(|error|error.to_string())}}))
                                 }
-                                ViewerInput::Release => {
+                                ViewerInput::Release { pointer_only } => {
                                     ensure!(authenticated, "Browser owner authorization required");
-                                    session.release_inputs(Some(owner)).await?;
+                                    session.release_inputs_kind(Some(owner), pointer_only).await?;
                                     Ok(json!({"released":true}))
                                 }
                             }
@@ -887,8 +896,8 @@ struct Action {
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Input {
     Resize { width: u32, height: u32 },
-    KeyDown { key: String, code: String, #[serde(default)] text: String, #[serde(default)] modifiers: u8, #[serde(default)] repeat: bool },
-    KeyUp { key: String, code: String, #[serde(default)] modifiers: u8 },
+    KeyDown { key: String, code: String, #[serde(rename="virtualKeyCode")] virtual_key_code: u32, #[serde(default)] text: String, #[serde(default)] modifiers: u8, #[serde(default)] repeat: bool },
+    KeyUp { key: String, code: String, #[serde(rename="virtualKeyCode")] virtual_key_code: u32, #[serde(default)] modifiers: u8 },
     PointerDown { x: f64, y: f64, button: String, buttons: u8, #[serde(default)] modifiers: u8, #[serde(rename="clickCount", default="single_click")] click_count: u8 },
     PointerUp { x: f64, y: f64, button: String, buttons: u8, #[serde(default)] modifiers: u8, #[serde(rename="clickCount", default="single_click")] click_count: u8 },
     PointerMove { x: f64, y: f64, buttons: u8, #[serde(default)] modifiers: u8 },
@@ -920,6 +929,8 @@ enum Input {
         modifiers: u8,
     },
     Scroll {
+        #[serde(default)]
+        modifiers: u8,
         x: f64,
         y: f64,
         #[serde(rename = "deltaX", default)]
@@ -998,11 +1009,11 @@ async fn perform(live: &mut Live, input: Input) -> Result<()> {
             live.call("Emulation.setDeviceMetricsOverride", json!({"width":width,"height":height,"deviceScaleFactor":1,"mobile":false})).await?;
             live.viewport = Viewport { width, height, generation: live.viewport.generation.wrapping_add(1) };
         }
-        Input::KeyDown { key, code, text, modifiers, repeat } => {
-            live.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":key,"code":code,"text":text,"modifiers":modifiers,"autoRepeat":repeat,"windowsVirtualKeyCode":key_code(&key)})).await?;
+        Input::KeyDown { key, code, virtual_key_code, text, modifiers, repeat } => {
+            live.call("Input.dispatchKeyEvent", json!({"type":"keyDown","key":key,"code":code,"text":text,"modifiers":modifiers,"autoRepeat":repeat,"windowsVirtualKeyCode":virtual_key_code})).await?;
         }
-        Input::KeyUp { key, code, modifiers } => {
-            live.call("Input.dispatchKeyEvent", json!({"type":"keyUp","key":key,"code":code,"modifiers":modifiers,"windowsVirtualKeyCode":key_code(&key)})).await?;
+        Input::KeyUp { key, code, virtual_key_code, modifiers } => {
+            live.call("Input.dispatchKeyEvent", json!({"type":"keyUp","key":key,"code":code,"modifiers":modifiers,"windowsVirtualKeyCode":virtual_key_code})).await?;
         }
         Input::PointerDown { x, y, button, buttons, modifiers, click_count } => {
             live.call("Input.dispatchMouseEvent", json!({"type":"mousePressed","x":x,"y":y,"button":button,"buttons":buttons,"modifiers":modifiers,"clickCount":click_count})).await?;
@@ -1086,6 +1097,7 @@ async fn perform(live: &mut Live, input: Input) -> Result<()> {
             }
         }
         Input::Scroll {
+            modifiers,
             x,
             y,
             delta_x,
@@ -1093,7 +1105,7 @@ async fn perform(live: &mut Live, input: Input) -> Result<()> {
         } => {
             live.call(
                 "Input.dispatchMouseEvent",
-                json!({"type":"mouseWheel","x":x,"y":y,"deltaX":delta_x,"deltaY":delta_y}),
+                json!({"type":"mouseWheel","x":x,"y":y,"deltaX":delta_x,"deltaY":delta_y,"modifiers":modifiers}),
             )
             .await?;
         }

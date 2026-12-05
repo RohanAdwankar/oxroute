@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react";
 
 interface Viewport { width: number; height: number; generation: number }
 const pageSizes = [[960, 600], [1280, 800], [1920, 1080]];
 interface PageContext { viewport: Viewport; target: string; document: string; url: string; control: string }
 const modifiers = (event: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
-const pointerButton = (button: number) => ["left", "middle", "right", "back", "forward"][button] ?? "none";
+const pointerButtons = ["left", "right", "middle", "back", "forward"] as const;
 export interface BrowserInfo { width?: number; height?: number; context?: PageContext; id: string; name: string; agentId: string; human: boolean; target?: string; tabs?: { id: string; title: string; url: string }[] }
 const zoomLevels = ["fit", "0.5", "0.75", "1", "1.25", "1.5", "2"] as const;
 interface AgentCursor { x: number; y: number; click: { x: number; y: number; sequence: number; age: number } | null }
@@ -46,6 +46,8 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
   const incoming = useRef<PageContext | null>(null);
   const currentInfo = useRef<BrowserInfo | undefined>(undefined);
   const lastMove = useRef(0);
+  const capturedPointer = useRef<number | null>(null);
+  const pressedButtons = useRef(0);
   const human = info?.human ?? false;
   const dimensions = loadedContext?.viewport ?? { width: 1280, height: 800, generation: 0 };
   const pageSize = `${info?.width ?? 1280}x${info?.height ?? 800}`;
@@ -93,6 +95,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       };
       current.onclose = () => {
         if (!active) return;
+        capturedPointer.current = null; pressedButtons.current = 0;
         displayed.current = null; incoming.current = null;
         setLoadedContext(null);
         setCursor(null);
@@ -122,14 +125,33 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     if (socket?.readyState !== WebSocket.OPEN || !context || !info?.context) { setError("Wait for the current browser view"); return; }
     socket.send(JSON.stringify({ type: "input", id: ++receipt.current, context, ...input }));
   }, []);
-  const release = useCallback(() => {
-    if (stream.current?.readyState === WebSocket.OPEN) stream.current.send(JSON.stringify({ type: "release" }));
+  const release = useCallback((pointerOnly = false) => {
+    if (!pointerOnly) capturedPointer.current = null;
+    pressedButtons.current = 0;
+    if (stream.current?.readyState === WebSocket.OPEN) stream.current.send(JSON.stringify({ type: "release", pointerOnly }));
   }, []);
+  const forwardPointer = (event: ReactPointerEvent<HTMLDivElement>, move: boolean) => {
+    const box = event.currentTarget.getBoundingClientRect();
+    const point = { x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, modifiers: modifiers(event) };
+    const next = capturedPointer.current === event.pointerId ? event.buttons : 0;
+    let buttons = pressedButtons.current;
+    if (move && (buttons & ~next)) send({ action: "pointerMove", ...point, buttons });
+    pointerButtons.forEach((button, index) => {
+      const mask = 1 << index;
+      if (!((buttons ^ next) & mask)) return;
+      const down = !!(next & mask);
+      buttons = down ? buttons | mask : buttons & ~mask;
+      send({ action: down ? "pointerDown" : "pointerUp", ...point, button, buttons, clickCount: Math.max(1, event.detail) });
+    });
+    pressedButtons.current = next;
+    if (move && event.type === "pointermove") send({ action: "pointerMove", ...point, buttons: next });
+  };
   useEffect(() => {
     const hide = () => { if (document.hidden) release(); };
-    window.addEventListener("blur", release);
+    const blur = () => release();
+    window.addEventListener("blur", blur);
     document.addEventListener("visibilitychange", hide);
-    return () => { window.removeEventListener("blur", release); document.removeEventListener("visibilitychange", hide); };
+    return () => { window.removeEventListener("blur", blur); document.removeEventListener("visibilitychange", hide); };
   }, [release]);
   useEffect(() => {
     const screen = viewport.current;
@@ -138,7 +160,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       if (!human) return;
       event.preventDefault(); event.stopPropagation();
       const box = screen.getBoundingClientRect();
-      send({ action: "scroll", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, deltaX: event.deltaX, deltaY: event.deltaY });
+      send({ action: "scroll", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, deltaX: event.deltaX, deltaY: event.deltaY, modifiers: modifiers(event) });
     };
     screen.addEventListener("wheel", wheel, { passive: false });
     return () => screen.removeEventListener("wheel", wheel);
@@ -196,39 +218,39 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
     {error && <p role="alert" className="px-2 py-1 text-[12px] text-faint">{error}</p>}
     <div ref={view} data-browser-scroll role="region" aria-label="Browser view" tabIndex={0} className="min-h-0 flex-1 overflow-auto bg-band">
       <div ref={viewport} role="application" aria-label="Browser viewport" tabIndex={human ? 0 : -1} className="relative outline-none" style={{ width: zoom === "fit" ? "100%" : dimensions.width * Number(zoom), aspectRatio: `${dimensions.width} / ${dimensions.height}` }}
-        onBlur={release}
+        onBlur={() => release()}
         onKeyDown={event => {
           if (!human) return;
           event.stopPropagation(); event.preventDefault();
           if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") { address.current?.focus(); address.current?.select(); return; }
           if (event.key.toLowerCase() === "v" && (event.ctrlKey || event.metaKey)) { const context = displayed.current; void navigator.clipboard.readText().then(text => send({ action: "type", text }, context)).catch(error => setError(String(error))); return; }
-          send({ action: "keyDown", key: event.key, code: event.code, text: event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey ? event.key : event.key === "Enter" ? "\r" : "", modifiers: modifiers(event), repeat: event.repeat });
+          send({ action: "keyDown", key: event.key, code: event.code, virtualKeyCode: event.keyCode, text: event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey ? event.key : event.key === "Enter" ? "\r" : "", modifiers: modifiers(event), repeat: event.repeat });
         }}
         onKeyUp={event => {
           if (!human) return;
           event.stopPropagation(); event.preventDefault();
-          send({ action: "keyUp", key: event.key, code: event.code, modifiers: modifiers(event) });
+          send({ action: "keyUp", key: event.key, code: event.code, virtualKeyCode: event.keyCode, modifiers: modifiers(event) });
         }}
         onPaste={event => { if (human) { event.preventDefault(); send({ action: "type", text: event.clipboardData.getData("text/plain") }); } }}
         onContextMenu={event => { if (human) event.preventDefault(); }}
         onPointerDown={event => {
           if (!human) return;
           event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); event.currentTarget.setPointerCapture(event.pointerId);
-          const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerDown", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+          capturedPointer.current = event.pointerId;
+          forwardPointer(event, false);
         }}
         onPointerUp={event => {
-          if (!human) return;
-          const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerUp", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, button: pointerButton(event.button), buttons: event.buttons, modifiers: modifiers(event), clickCount: Math.max(1, event.detail) });
+          if (!human || capturedPointer.current !== event.pointerId) return;
+          forwardPointer(event, true);
+          capturedPointer.current = null;
           if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
         }}
-        onPointerCancel={release} onLostPointerCapture={release}
+        onPointerCancel={() => { capturedPointer.current = null; release(true); }}
+        onLostPointerCapture={event => { if (capturedPointer.current === event.pointerId) { capturedPointer.current = null; release(true); } }}
         onPointerMove={event => {
-          if (!human || Date.now() - lastMove.current < 16) return;
+          if (!human || (Date.now() - lastMove.current < 16 && (capturedPointer.current === event.pointerId ? event.buttons : 0) === pressedButtons.current)) return;
           lastMove.current = Date.now();
-          const box = event.currentTarget.getBoundingClientRect();
-          send({ action: "pointerMove", x: (event.clientX - box.left) * dimensions.width / box.width, y: (event.clientY - box.top) * dimensions.height / box.height, buttons: event.buttons, modifiers: modifiers(event) });
+          forwardPointer(event, true);
         }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {image ? <img key={image.url} src={image.url} alt="Shared browser screen" onLoad={() => { if (image.socket !== stream.current) return; displayed.current = image.context; setLoadedContext(image.context); if (image.socket.readyState === WebSocket.OPEN) image.socket.send("ack"); }} draggable={false} className="block h-full w-full select-none" /> : <p className="p-4 text-[12px] text-faint">Opening browser…</p>}

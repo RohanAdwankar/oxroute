@@ -71,11 +71,12 @@ const fixture = createServer((req, res) => {
   res.setHeader('Content-Type', 'text/html');
   if (req.url === '/child') { res.end(`<script>addEventListener('message',()=>{location.hash='frame-state';parent.postMessage('child navigated',location.origin)})</script>`); return; }
   res.end(`<!doctype html><title>${req.url === "/static" ? "Static browser demo" : "Shared browser demo"}</title><style>body{font:20px system-ui;padding:56px;background:#fafafa;color:#222;min-height:1600px}input,button{font:inherit;padding:12px;margin:8px 0;border:1px solid #999;background:white}h1{font-size:32px}p{color:#555}label{display:block}</style><h1>Browser handoff</h1><p>The agent and you share this page.</p><label>Project name<br><input id="project" value="" autocomplete="off"></label><button id="save" onclick="document.querySelector('#result').textContent='Saved: '+document.querySelector('#project').value;sessionStorage.setItem('saved',document.querySelector('#project').value)">Save project</button><p id="result" aria-live="polite">Ready</p><span id="pulse"></span>${req.url === "/static" ? "" : '<script>let frame=0;setInterval(()=>document.querySelector("#pulse").textContent="Frame "+(++frame),80)</script>'}<a href="/second" target="_blank">Open another tab</a><p id="scroll-status">Scroll: 0</p><script>addEventListener("scroll",()=>document.querySelector("#scroll-status").textContent="Scroll: "+Math.round(scrollY))</script><p id="input-state"></p><script>
-const held=new Set();let dragging=false,startX=0,drag=0,releaseX=0;
-const show=()=>document.querySelector('#input-state').textContent='Held:'+Array.from(held).join(',')+' Buttons:'+(dragging?1:0)+' Drag:'+drag+' Release:'+releaseX;
-addEventListener('keydown',e=>{held.add(e.key);show()});addEventListener('keyup',e=>{held.delete(e.key);show()});
+const held=new Set();let dragging=false,startX=0,drag=0,releaseX=0,wheelShift=false,lastKey="";const mouseEvents=[];
+const show=()=>document.querySelector('#input-state').textContent='Held:'+Array.from(held).join(',')+' Buttons:'+(dragging?1:0)+' Drag:'+drag+' Release:'+releaseX+' WheelShift:'+wheelShift+' Mouse:'+mouseEvents.slice(-8).join(',')+' Key:'+lastKey;
+addEventListener('keydown',e=>{held.add(e.key);lastKey=e.code+':'+e.key+':'+e.keyCode;show()});addEventListener('keyup',e=>{held.delete(e.key);show()});
+for(const [type,label] of [['mousedown','down'],['mouseup','up']])addEventListener(type,e=>{mouseEvents.push(label+':'+e.button+':'+e.buttons);show()});addEventListener('contextmenu',e=>e.preventDefault());addEventListener('wheel',e=>{wheelShift=e.shiftKey;if(e.shiftKey)e.preventDefault();show()},{passive:false});
 addEventListener('pointerdown',e=>{dragging=true;startX=e.clientX;show()});addEventListener('pointermove',e=>{if(dragging){drag=Math.round(e.clientX-startX);show()}});addEventListener('pointerup',e=>{dragging=false;releaseX=Math.round(e.clientX);show()});show();
-</script><iframe id="child" src="/child" style="position:absolute;width:1px;height:1px;right:0;top:0;border:0"></iframe><p id="child-state">Child ready</p><script>addEventListener('keydown',e=>{if(e.key==='F9')document.querySelector('#child').contentWindow.postMessage('navigate',location.origin)});addEventListener('message',e=>{if(e.data==='child navigated')document.querySelector('#child-state').textContent='Child navigation ready'})</script>`);
+</script><iframe id="child" src="/child" style="position:absolute;width:1px;height:1px;right:0;top:0;border:0"></iframe><p id="child-state">Child ready</p><script>addEventListener('keydown',e=>{if(e.key==='F9')document.querySelector('#child').contentWindow.postMessage('navigate',location.origin)});addEventListener('message',e=>{if(e.data==='child navigated')document.querySelector('#child-state').textContent='Child navigation ready'})</script><div aria-hidden="true" style="position:fixed;left:12px;top:12px;width:24px;height:24px;background:#46505a"></div>`);
 });
 const site = `http://127.0.0.1:${await listen(fixture)}`;
 async function api(path, body, method = 'POST') {
@@ -85,6 +86,8 @@ async function api(path, body, method = 'POST') {
 const browser = await chromium.launch();
 const errors = [];
 let page;
+let lastScreenPixel = -1;
+const receivedFrames = [];
 try {
   await until(async () => { try { return (await fetch(native + '/api/health')).ok; } catch { return false; } });
   const agent = await api('/api/agents', {});
@@ -94,9 +97,11 @@ try {
   page.on('pageerror', error => errors.push(String(error)));
   const frameRequests = [];
   let streamedFrames = 0;
-  const sentInputs = [], receipts = [], receivedFrames = [];
+  const sentInputs = [], receipts = [];
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { readText: () => new Promise(resolve => { window.resolveFixturePaste = resolve; }) } });
+    addEventListener('keydown', event => { window.fixtureKey = { key: event.key, code: event.code, keyCode: event.keyCode }; }, { capture: true });
+    addEventListener('pointerdown', event => { window.fixturePointer = event.pointerId; }, { capture: true });
     const NativeSocket = window.WebSocket;
     window.WebSocket = class extends NativeSocket {
       constructor(...args) { super(...args); if (String(args[0]).endsWith('/stream')) window.fixtureViewer = this; }
@@ -107,7 +112,8 @@ try {
     socket.on('framereceived', event => { if (typeof event.payload !== 'string') streamedFrames++; else { try { const message = JSON.parse(event.payload); if (message.receipt) receipts.push(message.receipt); if (message.frame) receivedFrames.push(message.frame); } catch {} } });
     socket.on('framesent', event => { try { const message = JSON.parse(event.payload); if (message.type === 'input') sentInputs.push(message); } catch {} });
   } });
-  await page.goto(`${base}/?agent=${agent.id}`);
+  const appResponse = await page.goto(`${base}/?agent=${agent.id}`);
+  assert.ok(appResponse?.ok(), "App server did not serve the fixture UI");
   await page.getByLabel('Choose visible agents', { exact: true }).click();
   await page.getByRole('button', { name: 'New browser', exact: true }).click();
   const pane = page.locator('[data-browser-pane]');
@@ -125,9 +131,9 @@ try {
   const screenPixel = () => pane.getByAltText('Shared browser screen').evaluate(image => {
     if (!image.complete || !image.naturalWidth) return -1;
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
-    const context = canvas.getContext('2d'); context.drawImage(image, 500, 500, 1, 1, 0, 0, 1, 1);
+    const context = canvas.getContext('2d'); context.drawImage(image, 24, 24, 1, 1, 0, 0, 1, 1);
     return context.getImageData(0, 0, 1, 1).data[0];
-  });
+  }).then(value => { lastScreenPixel = value; return value; });
   assert.equal((await api('/api/browsers', { agentId: agent.id })).id, info.id, 'Reopening reuses the conversation browser');
   assert.ok(!Object.hasOwn(info, 'controller'), 'Agent metadata never exposes human credentials');
   await assert.rejects(() => api(target + '/action', { agentId: other.id, action: 'type', text: 'wrong owner' }));
@@ -172,7 +178,6 @@ try {
   stalled.send('ack');
   await until(() => stalledFrames === 2);
   assert.notDeepEqual(retainedImages[0], retainedImages[1], 'The delayed viewer must receive the newer static state');
-  stalled.close();
   const jpeg = await fetch(native + target + '/frame');
   assert.equal(jpeg.headers.get('content-type'), 'image/jpeg');
   assert.ok((await jpeg.arrayBuffer()).byteLength > 1000);
@@ -208,6 +213,11 @@ try {
   await pane.getByRole('button', { name: 'Take control', exact: true }).click();
   await cursor.waitFor({ state: 'hidden' });
   await pane.getByText('You have control', { exact: true }).waitFor();
+  await pause(600);
+  assert.equal(stalledFrames, 2, 'A control generation change preserves the outstanding image receipt');
+  stalled.send('ack');
+  await until(() => stalledFrames === 3);
+  stalled.close();
   await assert.rejects(() => act({ action: 'type', text: 'blocked agent' }), /Human has control/);
   await assert.rejects(() => act({ action: 'click', x: 100, y: 100 }), /Human has control/);
   assert.equal(await cursor.count(), 0);
@@ -221,6 +231,9 @@ try {
   await screen.focus(); await page.keyboard.press('F9');
   await until(async () => (await text()).includes('Child navigation ready'));
   await pane.getByText('You have control', { exact: true }).waitFor();
+  await screen.focus(); await page.keyboard.down('Shift'); await page.keyboard.press('Digit1'); await page.keyboard.up('Shift');
+  const physicalKey = await page.evaluate(() => window.fixtureKey);
+  await until(async () => (await text()).includes(`Key:${physicalKey.code}:${physicalKey.key}:${physicalKey.keyCode}`));
   // Real press/release events preserve held keys and drag state until release.
   await screen.focus();
   await page.keyboard.down('ArrowRight');
@@ -232,7 +245,7 @@ try {
   await page.keyboard.down('Shift');
   await page.keyboard.down('ArrowLeft');
   await until(async () => (await text()).includes('Held:Shift,ArrowLeft'));
-  await page.keyboard.up('ArrowLeft'); await page.keyboard.up('Shift');
+  await page.keyboard.up('ArrowLeft');
   const dragBox = await screen.boundingBox();
   await page.mouse.move(dragBox.x + 500 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
   await page.mouse.down();
@@ -240,6 +253,32 @@ try {
   await page.mouse.move(dragBox.x + 680 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800, { steps: 6 });
   await page.mouse.up();
   await until(async () => (await text()).includes('Buttons:0 Drag:180'));
+  assert.ok((await text()).includes('Held:Shift'), 'Normal pointer release preserves a physically held modifier');
+  await page.mouse.down();
+  await until(async () => (await text()).includes('Buttons:1'));
+  const beforeCaptureLoss = sentInputs.length;
+  await screen.evaluate(node => { if (node.hasPointerCapture(window.fixturePointer)) node.releasePointerCapture(window.fixturePointer); });
+  await pause(20);
+  await page.mouse.move(dragBox.x + 681 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
+  await until(async () => (await text()).includes('Buttons:0'));
+  assert.ok((await text()).includes('Held:Shift'), 'Unexpected pointer capture loss preserves held keyboard state');
+  await until(() => sentInputs.slice(beforeCaptureLoss).some(input => input.action === 'pointerMove' && input.buttons === 0));
+  await page.mouse.up();
+  await page.mouse.down({ button: 'left' }); await page.mouse.down({ button: 'right' });
+  await page.mouse.up({ button: 'left' }); await page.mouse.up({ button: 'right' });
+  await until(async () => (await text()).includes('down:0:1,down:2:3,up:0:2,up:2:0'));
+  assert.ok((await text()).includes('Held:Shift'), 'Mouse chording preserves the held keyboard modifier');
+  await page.mouse.wheel(0, 1);
+  await until(async () => (await text()).includes('WheelShift:true'));
+  await page.keyboard.up('Shift');
+  await until(async () => !(await text()).includes('Held:Shift'));
+  await page.mouse.move(dragBox.x + 500 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
+  await page.mouse.down();
+  await page.mouse.move(dragBox.x + 580 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
+  await page.mouse.move(dragBox.x + 699 * dragBox.width / 1280, dragBox.y + 600 * dragBox.height / 800);
+  await page.mouse.up();
+  await until(async () => (await text()).includes('Buttons:0 Drag:199 Release:699'));
+
   await screen.focus(); await page.keyboard.down('Shift');
   await until(async () => (await text()).includes('Held:Shift'));
   await pane.getByLabel('Browser address').focus();
@@ -382,10 +421,14 @@ try {
   await currentView();
   const pasteBox = await screen.boundingBox();
   await page.mouse.click(pasteBox.x + 160 * pasteBox.width / 1280, pasteBox.y + 255 * pasteBox.height / 800);
+  await page.keyboard.down('Shift');
+  await until(async () => (await text()).includes('Held:Shift'));
   const clipboardReceipts = receipts.length;
   await page.evaluate(() => window.resolveFixturePaste('Delayed clipboard input'));
   await until(() => receipts.slice(clipboardReceipts).some(receipt => receipt.error?.includes('Page changed')));
   assert.ok(!(await text()).includes('Delayed clipboard input'), 'Deferred paste must remain bound to its originating view');
+  assert.ok((await text()).includes('Held:Shift'), 'Rejected stale input does not release accepted input on the current page');
+  await page.keyboard.up('Shift');
   await pane.getByLabel('Close browser tab', { exact: true }).click();
   await until(async () => (await api(target)).tabs.length === 1);
   await currentView();
@@ -419,7 +462,7 @@ try {
   await act({ action: 'selectTab', target: original.id });
   assert.ok((await text()).includes('Saved: Human edit'), 'Switching tabs preserves form and page state');
   await until(async () => (await pane.getByLabel('Browser address').inputValue()).startsWith(site));
-  await until(async () => { const pixel = await screenPixel(); return pixel > 0 && pixel < 254; });
+  await until(async () => { const pixel = await screenPixel(); return pixel > 0 && pixel < 120; });
   await act({ action: 'closeTab', target: tabs.target });
   await until(async () => (await api(target)).tabs.length === 1);
   daemon.kill('SIGTERM'); if (daemon.exitCode === null) await new Promise(done => daemon.once('exit', done));
@@ -436,8 +479,18 @@ try {
   await assert.rejects(() => act({ action: 'type', text: 'ended session' }), /No such browser/);
   console.log('Real Chromium: WebSocket animation, bounded slow viewers, screenshots, accessibility, scaled input, takeover, preserved state, resume wake, tabs, reconnect and cleanup pass.');
 } catch (error) {
-  console.error(errors);
+  console.error(errors, "Viewer marker red channel", lastScreenPixel);
   if (page) { console.error((await page.locator("body").innerText()).slice(0, 3000)); if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT }); }
+  if (process.env.SCREENSHOT) {
+    try {
+      const [current] = await api('/api/browsers');
+      if (current) {
+        console.error('Browser failure context', await api(`/api/browsers/${current.id}`), 'Last frame', receivedFrames.at(-1));
+        const source = await fetch(native + `/api/browsers/${current.id}/frame`);
+        if (source.ok) await writeFile(process.env.SCREENSHOT + '-source.jpg', Buffer.from(await source.arrayBuffer()));
+      }
+    } catch { /* Preserve the original fixture failure. */ }
+  }
   throw error;
 } finally {
   await browser.close();
