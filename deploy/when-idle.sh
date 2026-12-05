@@ -139,11 +139,11 @@ ln -s "$release/bin/oxroute" "$tui_binary.next"
 ln -s "$release/web" "$web.next"
 ln -s "$release/math" "$math.next"
 if ! idle; then exit 0; fi
+recovery_required=true
 trap rollback ERR
 trap 'rollback; exit 143' TERM
 trap 'rollback; exit 130' INT
 trap 'rollback; exit 129' HUP
-recovery_required=true
 systemctl --user stop oxroute-web.service oxroute.service
 uv run --no-project python "$repository/deploy/database-backup.py" backup-stopped "$database" "$backup/database.sqlite3.gz"
 snapshot_ready=true
