@@ -938,18 +938,18 @@ export function AgentPanel({
           <button
             type="button"
             onClick={onMerge}
-            disabled={busy || agent.status === "working" || !can.merge}
+            disabled={busy || view.forkMerge?.state === "queued" || !can.merge}
             aria-label="merge into parent"
             title={
               !can.merge
                 ? `${agent.backend} cannot fold a fork back in`
-                : agent.status === "working"
-                  ? "Stop the active turn first"
+                : view.forkMerge?.state === "queued"
+                  ? "Merge queued"
                   : "Merge into parent"
             }
             className="flex h-[var(--cell)] w-[var(--cell)] cursor-pointer items-center justify-center border-r border-rule text-merge hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Icon name="merge" size={14} />
+            <Icon name={view.forkMerge?.state === "queued" ? "queue" : "merge"} size={14} />
           </button>
         )}
         <button

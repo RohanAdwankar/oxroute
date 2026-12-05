@@ -45,6 +45,8 @@ use crate::store::{ActiveTurn, Store};
 use crate::tags::{self, Arranged, Board};
 
 mod focus;
+mod fork_merges;
+use fork_merges::Admission;
 mod intake;
 pub use intake::IntakePolicyChoice;
 pub mod tools;
@@ -243,6 +245,8 @@ pub struct Hub {
     live: AsyncMutex<HashMap<String, Arc<Live>>>,
     /// One per agent, so its turns run in order.
     locks: AsyncMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    admissions: Mutex<HashMap<String, Arc<tokio::sync::RwLock<()>>>>,
+    context_boundaries: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     pub(crate) inbox_locks: [AsyncMutex<()>; 2],
     follow_ups: AsyncMutex<HashMap<String, Vec<FollowUp>>>,
     naming: AsyncMutex<HashSet<String>>,
@@ -256,6 +260,7 @@ pub struct Hub {
 }
 
 struct FollowUp {
+    admission: Admission,
     inputs: Vec<TurnInput>,
     target: Option<Target>,
     reply_context: Option<String>,
@@ -357,6 +362,8 @@ impl Hub {
             sessions: AsyncMutex::new(HashMap::new()),
             live: AsyncMutex::new(HashMap::new()),
             locks: AsyncMutex::new(HashMap::new()),
+            admissions: Mutex::new(HashMap::new()),
+            context_boundaries: Mutex::new(HashMap::new()),
             inbox_locks: [AsyncMutex::new(()), AsyncMutex::new(())],
             follow_ups: AsyncMutex::new(HashMap::new()),
             naming: AsyncMutex::new(HashSet::new()),
@@ -550,6 +557,7 @@ impl Hub {
     /// Start every background task: the harness pumps, the sources, the stall
     /// watch. Returns once they are running.
     pub async fn start(self: &Arc<Self>) -> Result<()> {
+        self.recover_fork_admissions()?;
         crate::inbox::start(self.clone());
         for domain in [recommendations::NEXT, recommendations::ROUTING] { self.clone().learn_recommendations(domain); }
         tokio::fs::create_dir_all(&self.config.artifacts).await.ok();
@@ -583,6 +591,7 @@ impl Hub {
         self.clone().watch_stalls();
         self.dispatch_review_feedback().await?;
         self.watch_focus_events();
+        self.watch_fork_merges();
         self.refresh_dashboard().await;
         Ok(())
     }
@@ -1113,7 +1122,7 @@ impl Hub {
         } else {
             self.record_signal(&agent.id, &signal).await;
             self.chains.lock().await.remove(&agent.id);
-            self.preempt_to(agent, inputs, Some(self.signal_target(&signal)), None)
+            self.preempt_to(agent, inputs, Some(self.signal_target(&signal)), None, None)
                 .await;
         }
         Ok(())
@@ -1330,6 +1339,7 @@ impl Hub {
         self: &Arc<Self>, agent_id: &str, text: &str, images: Vec<String>, queued: bool, detail: &str, request_id: &str, shown: &str,
     ) -> Result<()> {
         anyhow::ensure!(!text.trim().is_empty() || !images.is_empty(), "nothing to say");
+        let admission = self.admit(agent_id, "preparing").await?;
         let agent = self.store.agent(agent_id)?.context("no such agent")?;
         let shown = shown.to_owned();
         // A reaction is an annotation until you next speak, and then it rides
@@ -1391,10 +1401,10 @@ impl Hub {
             }
             if queued {
                 hub.clone()
-                    .deliver_to(agent, inputs, None, target, reply_context, None, TurnOrigin::User)
+                    .deliver_to(agent, inputs, None, target, reply_context, None, TurnOrigin::User, Some(admission))
                     .await;
             } else {
-                hub.preempt_to(agent, inputs, target, reply_context).await;
+                hub.preempt_to(agent, inputs, target, reply_context, Some(admission)).await;
             }
         });
         Ok(())
@@ -1421,7 +1431,7 @@ impl Hub {
         let epoch = self.store.get(&format!("quiet-stop:{}", agent.id))?.unwrap_or_default();
         let target = self.home_target(&agent.id).await;
         self.clone()
-            .deliver_to(agent, vec![TurnInput::text(text)], None, target, None, Some(epoch), TurnOrigin::User)
+            .deliver_to(agent, vec![TurnInput::text(text)], None, target, None, Some(epoch), TurnOrigin::User, None)
             .await;
         Ok(())
     }
@@ -1665,6 +1675,9 @@ impl Hub {
     }
 
     async fn fork_with_layout(self: &Arc<Self>, agent_id: &str, in_chat: bool, quote: Option<QuoteAnchor>, mirror: bool) -> Result<Agent> {
+        let _admission = self.admit(agent_id, "forking").await?;
+        let boundary = self.context_boundary(agent_id);
+        let _boundary = boundary.lock().await;
         let agent = self.store.agent(agent_id)?.context("no such agent")?;
         let harness = self.harness(agent.backend);
         if !harness.capabilities().fork {
@@ -1740,69 +1753,6 @@ impl Hub {
         Ok(forked)
     }
 
-    /// Fold a completed leaf fork into its direct parent and retire the child.
-    pub async fn merge(self: &Arc<Self>, agent_id: &str) -> Result<Agent> {
-        let child = self.store.agent(agent_id)?.context("no such agent")?;
-        if child.status == AgentStatus::Working {
-            anyhow::bail!("stop the fork's active turn before merging it");
-        }
-        if !self.store.fork_children(agent_id)?.is_empty() {
-            anyhow::bail!("merge or archive this fork's child panes first");
-        }
-        let parent_id = self
-            .store
-            .fork_parent(agent_id)?
-            .context("this session is not a fork")?;
-        let parent = self
-            .store
-            .agent(&parent_id)?
-            .context("the parent session no longer exists")?;
-        if parent.backend != child.backend {
-            anyhow::bail!("a fork can only merge into the same backend");
-        }
-
-        let timeline = self.store.timeline(agent_id, usize::MAX)?;
-        let fork_at = timeline
-            .iter()
-            .rposition(|entry| entry.kind == EntryKind::ForkedFrom && entry.detail == parent_id)
-            .context("the direct fork point is missing")?;
-        let mut pending = None;
-        let mut exchanges = self.store.merged_context(agent_id, timeline[fork_at].id)?;
-        for entry in &timeline[fork_at + 1..] {
-            match entry.kind {
-                EntryKind::Received | EntryKind::You => pending = Some(entry.text.clone()),
-                EntryKind::Said | EntryKind::Commentary => {
-                    if let Some(question) = pending.take() {
-                        exchanges.push((self.with_quote_context(agent_id, &question)?, entry.text.clone()));
-                    }
-                }
-                _ => {}
-            }
-        }
-        let lock = self.lock_for(&parent.id).await;
-        match lock.clone().try_lock_owned() {
-            Ok(_held) => self.apply_merge(&parent, &child, &exchanges).await?,
-            Err(_) => {
-                self.store.set_agent_archived(&child.id, true, false)?;
-                self.record(&parent.id, EntryKind::Notice, "Fork merge queued", &child.id, "");
-                self.emit(Event::Sync);
-                let hub = self.clone();
-                let queued_parent = parent.clone();
-                tokio::spawn(async move {
-                    let _held = lock.lock().await;
-                    if let Err(error) = hub.apply_merge(&queued_parent, &child, &exchanges).await {
-                        tracing::error!(agent = child.id, %error, "queued merge failed");
-                        let _ = hub.store.set_agent_archived(&child.id, false, false);
-                        hub.record(&child.id, EntryKind::Notice, &format!("Merge failed: {error}"), "", "");
-                        hub.emit(Event::Notice { text: format!("Could not merge {}: {error}", child.name) });
-                        hub.emit(Event::Sync);
-                    }
-                });
-            }
-        }
-        Ok(parent)
-    }
-
     /// Pass a conversation snapshot to any session without interrupting either turn.
     pub fn merge_into(&self, agent_id: &str, target_id: &str, archive: bool) -> Result<Agent> {
         anyhow::ensure!(agent_id != target_id, "choose a different destination thread");
@@ -1841,28 +1791,6 @@ impl Hub {
         if archive { self.store.set_agent_archived(agent_id, true, false)?; }
         self.emit(Event::Sync);
         Ok(target)
-    }
-
-    async fn apply_merge(&self, parent: &Agent, child: &Agent, exchanges: &[(String, String)]) -> Result<()> {
-        if !exchanges.is_empty() {
-            self.harness(parent.backend)
-                .inject(&parent.session_id, exchanges)
-                .await?;
-        }
-        let context = exchanges.iter().map(|(q, a)| format!("User:\n{q}\n\nAssistant:\n{a}")).collect::<Vec<_>>().join("\n\n");
-        let entry = self.store.add_merge_context(&parent.id, &child.id, "Fork merged",
-            &format!("Context imported from fork {} ({})", child.name, child.id), &context, false)?;
-        self.emit(Event::Timeline { entry: Box::new(entry) });
-        self.record(
-            &child.id,
-            EntryKind::MergedInto,
-            "Merged into parent",
-            &parent.id,
-            "",
-        );
-        self.store.set_agent_archived(&child.id, true, false)?;
-        self.emit(Event::Sync);
-        Ok(())
     }
 
     async fn command(self: &Arc<Self>, name: &str, user: &str) -> String {
@@ -1968,7 +1896,7 @@ impl Hub {
             Some(s) if self.source(&s.source).is_some() => Some(self.signal_target(s)),
             _ => self.home_target(&agent.id).await,
         };
-        self.deliver_to(agent, inputs, signal, target, None, None, TurnOrigin::User).await;
+        self.deliver_to(agent, inputs, signal, target, None, None, TurnOrigin::User, None).await;
     }
 
     async fn deliver_to(
@@ -1980,11 +1908,18 @@ impl Hub {
         reply_context: Option<String>,
         quiet_epoch: Option<String>,
         origin: TurnOrigin,
+        admission: Option<Admission>,
     ) {
+        let admission = match admission {
+            Some(admission) => admission,
+            None => match self.admit(&agent.id, "queued").await { Ok(admission) => admission, Err(error) => { tracing::error!(%error, "could not retain conversation admission"); return; } },
+        };
         let hub = self.clone();
         tokio::spawn(async move {
+            let admission = admission;
             let lock = hub.lock_for(&agent.id).await;
             let _held = lock.lock().await;
+            if let Err(error) = admission.starting() { tracing::error!(%error, "could not retain turn admission"); return; }
             if let Some(epoch) = quiet_epoch {
                 match hub.store.get(&format!("quiet-stop:{}", agent.id)) {
                     Ok(current) if current.as_deref().unwrap_or_default() == epoch => {},
@@ -2010,7 +1945,12 @@ impl Hub {
         inputs: Vec<TurnInput>,
         target: Option<Target>,
         reply_context: Option<String>,
+        admission: Option<Admission>,
     ) {
+        let admission = match admission {
+            Some(admission) => admission,
+            None => match self.admit(&agent.id, "queued").await { Ok(admission) => admission, Err(error) => { tracing::error!(%error, "could not retain conversation admission"); return; } },
+        };
         let id = agent.id.clone();
         self.follow_ups
             .lock()
@@ -2021,6 +1961,7 @@ impl Hub {
                 inputs,
                 target,
                 reply_context,
+                admission,
             });
         if let Err(error) = self.interrupt(&id).await {
             tracing::warn!(agent = id, %error, "could not interrupt turn before follow-up");
@@ -2044,7 +1985,8 @@ impl Hub {
                 .filter_map(|item| item.reply_context.as_deref())
                 .collect::<Vec<_>>()
                 .join("\n\n");
-            let inputs = pending.into_iter().flat_map(|item| item.inputs).collect();
+            for item in &pending { if let Err(error) = item.admission.starting() { tracing::error!(%error, "could not retain turn admission"); return; } }
+            let inputs = pending.iter().flat_map(|item| item.inputs.clone()).collect();
             if let Err(error) = hub
                 .run_turn(
                     &agent,
@@ -2192,25 +2134,25 @@ impl Hub {
         }
         self.sessions.lock().await.insert(session.clone(), agent.id.clone());
 
-        // Side answers earned while this agent was busy get folded in before
-        // its next turn, so it never contradicts something it already said.
+        let boundary = self.context_boundary(&agent.id);
+        let boundary = boundary.lock().await;
+        // Fork imports travel with the accepted turn, avoiding a separate
+        // non-idempotent history write between a merge receipt and turn start.
+        let fork_context = self.store.pending_fork_context(&agent.id)?;
         let pending = self.store.pending_context(&agent.id)?;
-        if !pending.is_empty() && harness.capabilities().inject {
-            let exchanges: Vec<(String, String)> = pending
-                .iter()
-                .map(|(_, q, a)| (format!("btw {q}"), a.clone()))
-                .collect();
+        let (input_context, history_context): (Vec<_>, Vec<_>) = pending.into_iter()
+            .partition(|(id,_,_)| fork_context.contains(id) || !harness.capabilities().inject);
+        if !history_context.is_empty() {
+            let exchanges = history_context.iter().map(|(_,q,a)| (format!("btw {q}"),a.clone())).collect::<Vec<_>>();
             if harness.inject(&session, &exchanges).await.is_ok() {
-                let ids: Vec<i64> = pending.iter().map(|(id, _, _)| *id).collect();
-                self.store.clear_context(&ids)?;
+                self.store.clear_context(&history_context.iter().map(|(id,_,_)| *id).collect::<Vec<_>>())?;
             }
         }
-
-        let context_ids = if !pending.is_empty() && !harness.capabilities().inject {
-            let context = pending.iter().map(|(_, q, a)| format!("{q}\n\n{a}")).collect::<Vec<_>>().join("\n\n");
+        let context_ids = input_context.iter().map(|(id,_,_)| *id).collect::<Vec<_>>();
+        if !input_context.is_empty() {
+            let context = input_context.iter().map(|(_,q,a)| format!("{q}\n\n{a}")).collect::<Vec<_>>().join("\n\n");
             inputs.insert(0, TurnInput::text(format!("Previously imported conversation context:\n\n{context}")));
-            pending.iter().map(|(id, _, _)| *id).collect::<Vec<_>>()
-        } else { vec![] };
+        }
 
         let artifact_dir = self.config.artifacts.join(&agent.id).join(new_id("turn"));
         tokio::fs::create_dir_all(&artifact_dir).await?;
@@ -2426,6 +2368,7 @@ impl Hub {
         // Background acceptance must not consume a direct request that arrived
         // while the runtime was opening. Its own waiter retains that request.
         if automatic && follow_ups.contains_key(&agent.id) { return Ok(()); }
+        let mut admitted_follow_ups = Vec::new();
         if let Some(pending) = follow_ups.remove(&agent.id) {
             origin = TurnOrigin::User;
             if let Some(next) = pending.last().and_then(|item| item.target.clone()) {
@@ -2438,7 +2381,9 @@ impl Hub {
                     None => context,
                 });
             }
-            inputs.splice(prompt_at..prompt_at, pending.into_iter().flat_map(|item| item.inputs));
+            for item in &pending { item.admission.starting()?; }
+            inputs.splice(prompt_at..prompt_at, pending.iter().flat_map(|item| item.inputs.clone()));
+            admitted_follow_ups = pending;
         }
         if let Some(thread)=self.store.get(&format!("focus-thread:{}",agent.id))? {
             inputs.push(TurnInput::text(format!("This card is a discussion branched from Focus for one source thread: {thread}. Answer the current thread request. Inherited coordinator history supplies context, not authority to resume unrelated work or change other outcomes, tasks, reviews, permissions or notification destinations. Preserve the latest relevant human request and existing scoped authorization.")));
@@ -2498,6 +2443,7 @@ impl Hub {
                     if !notice.is_empty() { self.record(&agent.id, EntryKind::Notice, notice, "", ""); }
                 }
                 self.store.clear_context(&context_ids)?;
+                self.store.clear_interrupted_fork_admissions(&agent.id)?;
                 if !turn_id.is_empty() {
                     turn.mark_ready(turn_id.clone());
                     self.focus_changed.notify_one();
@@ -2509,6 +2455,8 @@ impl Hub {
                 turn.finish("failed".into());
             }
         }
+        drop(boundary);
+        drop(admitted_follow_ups);
         self.settle_turn(agent, turn, harness).await
     }
 
@@ -2906,7 +2854,7 @@ impl Hub {
             "",
             "",
         );
-        self.deliver_to(agent, inputs, None, target, None, None, TurnOrigin::Automatic).await;
+        self.deliver_to(agent, inputs, None, target, None, None, TurnOrigin::Automatic, None).await;
         })
     }
 
@@ -4022,6 +3970,7 @@ impl Hub {
                     None,
                     None,
                     TurnOrigin::User,
+                    None,
                 )
                 .await;
             agent

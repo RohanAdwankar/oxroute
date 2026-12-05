@@ -149,7 +149,7 @@ export const api = {
   fork: (agent: string) => agentPost<{ agent: Agent }>(agent, "/api/fork", { agent }),
   forkInChat: (agent: string) => agentPost<{ agent: Agent }>(agent, "/api/fork-in-chat", { agent }),
   quoteThread: (agent: string, quote: import("./types").QuoteAnchor) => agentPost<{ agent: Agent }>(agent, "/api/fork-in-chat", { agent, quote }),
-  merge: (agent: string, into?: string, archive = false) => agentPost<{ agent: Agent }>(agent, "/api/merge", { agent, into, archive }),
+  merge: (agent: string, into?: string, archive = false) => agentPost<{ agent: Agent; queued: boolean }>(agent, "/api/merge", { agent, into, archive }),
   rename: (agent: string, name: string) => agentPost<unknown>(agent, "/api/rename", { agent, name }),
   archive: (agent: string, archived: boolean, completeTasks = false) =>
     agentPost<Snapshot>(agent, "/api/archive", { agent, archived, completeTasks }),
