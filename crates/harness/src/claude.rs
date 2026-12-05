@@ -123,7 +123,7 @@ impl ClaudeHarness {
             argv.push(spec.model.clone());
         }
         if let Some(tools)=&spec.native_tools {
-            argv.extend(["--mcp-config".into(), json!({"mcpServers":{"oxroute_internal":{"type":"http","url":tools.url,"headers":{"Authorization":format!("Bearer {}",tools.token)}}}}).to_string()]);
+            argv.extend(["--mcp-config".into(), json!({"mcpServers":{"oxroute_internal":{"type":"http","url":tools.url,"headers":{"Authorization":format!("Bearer {}",tools.token),"x-oxroute-runtime-session":session}}}}).to_string()]);
         }
         argv
     }
@@ -606,6 +606,7 @@ printf '%s' '{"structured_output":{"decision":"finished"}}'
         let args=harness.argv("fixture-session",&spec,Opening::Fresh);
         let config:serde_json::Value=serde_json::from_str(&args[args.iter().position(|a|a=="--mcp-config").unwrap()+1]).unwrap();
         assert_eq!(config["mcpServers"]["oxroute_internal"]["headers"]["Authorization"],"Bearer fixture-token");
+        assert_eq!(config["mcpServers"]["oxroute_internal"]["headers"]["x-oxroute-runtime-session"],"fixture-session");
         assert!(!args.iter().any(|a|a=="--strict-mcp-config"));
         assert!(args.iter().any(|a|a=="bypassPermissions"));
     }

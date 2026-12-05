@@ -21,6 +21,7 @@ use crate::tags::Board;
 mod focus;
 mod fork_merges;
 pub use fork_merges::ForkMerge;
+mod native_work;
 mod profiler;
 pub use profiler::{DevelopmentTrace,TraceContributor,TraceMilestone,TraceWait};
 mod dm_inbox;
@@ -48,6 +49,10 @@ pub use focus::{FocusEventBatch, FocusTurnEvent, FocusInboxItem, FocusInboxUpdat
 pub struct FocusMessage {pub id:String,pub sender:String,pub target:String,pub text:String,pub urgent:bool}
 
 const SCHEMA: &str = concat!(include_str!("store/development-profile.sql"),r#"
+CREATE TABLE IF NOT EXISTS native_work_operations (
+ id TEXT PRIMARY KEY, actor TEXT NOT NULL, runtime_key TEXT NOT NULL, payload TEXT NOT NULL, receipt TEXT NOT NULL,
+ UNIQUE(actor,runtime_key)
+);
 CREATE TABLE IF NOT EXISTS task_priorities (
  task_id TEXT PRIMARY KEY, basis TEXT NOT NULL, details TEXT NOT NULL
 );
