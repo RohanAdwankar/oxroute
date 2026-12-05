@@ -14,12 +14,36 @@ fn saved(c: &Connection, actor: &str, id: &str) -> Result<(String, Value)> {
     Ok((payload, serde_json::from_str(&receipt)?))
 }
 
+// Private CAS snapshots store float bits, avoiding decimal parser rounding in equality guards.
+fn encode_basis(task: &TaskItem) -> Result<String> {
+    let mut value = serde_json::to_value(task)?;
+    for (key, bits) in [
+        ("position", task.position.to_bits()),
+        ("createdAt", task.created_at.to_bits()),
+        ("updatedAt", task.updated_at.to_bits()),
+    ] {
+        value[key] = json!(bits);
+    }
+    Ok(value.to_string())
+}
+fn decode_basis(snapshot: &str) -> Result<TaskItem> {
+    let mut value: Value = serde_json::from_str(snapshot)?;
+    for key in ["position", "createdAt", "updatedAt"] {
+        let bits = value[key]
+            .as_u64()
+            .context("original task snapshot has an invalid float representation")?;
+        value[key] = json!(f64::from_bits(bits));
+    }
+    Ok(serde_json::from_value(value)?)
+}
+
 impl Store {
     pub fn native_work_prepare(
         &self,
         actor: &str,
         runtime_key: &str,
         payload: &Value,
+        basis: Option<&TaskItem>,
     ) -> Result<Value> {
         anyhow::ensure!(
             !runtime_key.is_empty() && runtime_key.len() <= 2048,
@@ -36,6 +60,7 @@ impl Store {
             let mut receipt=json!({"operationId":id,"status":"prepared","tracking":{"status":"pending"},"delivery":{"state":"not_requested"}});
             if let Some(source)=serde_json::from_str::<Value>(&payload)?["arguments"].get("source") {receipt["source"]=source.clone();}
             tx.execute("INSERT INTO native_work_operations(id,actor,runtime_key,payload,receipt) VALUES(?1,?2,?3,?4,?5)",params![id,actor,runtime_key,payload,receipt.to_string()])?;
+            if let Some(basis)=basis {tx.execute("INSERT INTO native_work_task_bases(operation_id,snapshot) VALUES(?1,?2)",params![id,encode_basis(basis)?])?;}
             tx.commit()?;
             Ok(receipt)
         })
@@ -78,9 +103,10 @@ impl Store {
             if create {
                 anyhow::ensure!(task.agent_id==actor,"new task belongs to its authenticated creator");
                 tx.execute("INSERT INTO tasks(id,text,status,blocked_by_task_id,agent_id,position,images,created_at,updated_at,parent_task_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",params![task.id,task.text,task.status.as_str(),task.blocked_by_task_id,task.agent_id,task.position,serde_json::to_string(&task.images)?,task.created_at,task.updated_at,task.parent_task_id])?;
-            } else if let Some(previous)=previous {
-                anyhow::ensure!(previous.agent_id==task.agent_id,"task updates must preserve existing ownership");
-                anyhow::ensure!(Self::task_matches(&tx,previous)?,"task changed since inspection; inspect it before a new operation");
+            } else if previous.is_some() {
+                let snapshot:String=tx.query_row("SELECT snapshot FROM native_work_task_bases WHERE operation_id=?1",[id],|row|row.get(0)).optional()?.context("original task inspection is unavailable; inspect the task before a new operation")?;
+                let basis=decode_basis(&snapshot)?;
+                anyhow::ensure!(basis.id==task.id && basis.agent_id==task.agent_id && Self::task_matches(&tx,&basis)?,"task changed since the original inspection; inspect it before a new operation");
                 tx.execute("UPDATE tasks SET text=?1,status=?2,blocked_by_task_id=?3,parent_task_id=?4,updated_at=?5 WHERE id=?6",params![task.text,task.status.as_str(),task.blocked_by_task_id,task.parent_task_id,task.updated_at,task.id])?;
             }
             let task_json:String=tx.query_row("SELECT json_object('id',id,'text',text,'status',status,'agentId',agent_id,'parentTaskId',parent_task_id,'blockedByTaskId',blocked_by_task_id,'updatedAt',updated_at) FROM tasks WHERE id=?1",[&task.id],|r|r.get(0)).optional()?.context("task no longer exists")?;
@@ -147,7 +173,12 @@ mod tests {
         }
     }
     fn apply_native(store: &Store, next: &TaskItem, previous: &TaskItem) -> Result<Value> {
-        let operation = store.native_work_prepare("source", &next.id, &json!({"task":next.id}))?;
+        let operation = store.native_work_prepare(
+            "source",
+            &next.id,
+            &json!({"task":next.id}),
+            Some(previous),
+        )?;
         store.native_work_track(
             "source",
             operation["operationId"].as_str().unwrap(),
@@ -208,6 +239,12 @@ mod tests {
         stale.status = TaskStatus::Done;
         assert!(apply_native(&store, &stale, &previous).is_err());
         assert!(store.save_task_checked(&stale, &previous).is_err());
+        let mut retry = approved.clone();
+        retry.status = TaskStatus::Done;
+        assert!(
+            apply_native(&store, &retry, &approved).is_err(),
+            "the same pending operation cannot adopt a newer inspection basis"
+        );
         let current = &store.tasks().unwrap()[0];
         assert_eq!(current.status, TaskStatus::Complete);
         assert_eq!(current.agent_id, approved.agent_id);
@@ -244,5 +281,187 @@ mod migration_tests {
         assert!(store.tasks().unwrap()[0].parent_task_id.is_empty());
         drop(store);
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    #[test]
+    fn failed_update_keeps_original_basis_across_restart() {
+        let path = std::env::temp_dir().join(crate::model::new_id("native-basis-store"));
+        let make = |id: &str, parent: &str| TaskItem {
+            id: id.into(),
+            text: "Tracked outcome".into(),
+            status: TaskStatus::Incomplete,
+            parent_task_id: parent.into(),
+            blocked_by_task_id: String::new(),
+            agent_id: "source".into(),
+            position: 1.0,
+            images: vec![],
+            created_at: 1.0,
+            updated_at: 1.0,
+        };
+        let previous = make("primary", "");
+        let other = make("related", "primary");
+        let payload = json!({"tool":"manage_tasks","arguments":{"action":"update","taskId":previous.id,"status":"done","parentTaskId":other.id}});
+        let operation = {
+            let store = Store::open(&path).unwrap();
+            store.save_task(&previous).unwrap();
+            store.save_task(&other).unwrap();
+            let receipt = store
+                .native_work_prepare("source", "retained-intention", &payload, Some(&previous))
+                .unwrap();
+            let mut invalid = previous.clone();
+            invalid.status = TaskStatus::Done;
+            invalid.parent_task_id = other.id.clone();
+            assert!(store
+                .native_work_track(
+                    "source",
+                    receipt["operationId"].as_str().unwrap(),
+                    &invalid,
+                    Some(&previous),
+                    false,
+                    None
+                )
+                .is_err());
+            receipt["operationId"].as_str().unwrap().to_string()
+        };
+        let store = Store::open(&path).unwrap();
+        store.approve_task_tree(&previous.id).unwrap();
+        let mut current = store
+            .tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == previous.id)
+            .unwrap();
+        current.agent_id = "assigned-owner".into();
+        current.text = "Approved revised outcome".into();
+        store.save_task(&current).unwrap();
+        let mut repaired = other;
+        repaired.parent_task_id.clear();
+        store.save_task(&repaired).unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        let repeated = store
+            .native_work_prepare("source", "retained-intention", &payload, Some(&current))
+            .unwrap();
+        assert_eq!(repeated["operationId"], operation);
+        let mut retry = current.clone();
+        retry.status = TaskStatus::Done;
+        retry.parent_task_id = repaired.id.clone();
+        assert!(store
+            .native_work_track("source", &operation, &retry, Some(&current), false, None)
+            .is_err());
+        let saved = store
+            .tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == current.id)
+            .unwrap();
+        assert_eq!(saved.status, TaskStatus::Complete);
+        assert_eq!(saved.agent_id, current.agent_id);
+        assert_eq!(saved.text, current.text);
+        let fresh = store
+            .native_work_prepare(
+                "source",
+                "new-inspected-intention",
+                &payload,
+                Some(&current),
+            )
+            .unwrap();
+        store
+            .native_work_track(
+                "source",
+                fresh["operationId"].as_str().unwrap(),
+                &retry,
+                Some(&current),
+                false,
+                None,
+            )
+            .unwrap();
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+    #[test]
+    fn original_basis_preserves_fractional_database_values() {
+        let store = Store::in_memory().unwrap();
+        let at = crate::model::now();
+        for index in 0..64 {
+            let original = TaskItem {
+                id: format!("fractional-{index}"),
+                text: "Tracked outcome".into(),
+                status: TaskStatus::Incomplete,
+                parent_task_id: String::new(),
+                blocked_by_task_id: String::new(),
+                agent_id: "source".into(),
+                position: 1.0 / (index + 3) as f64,
+                images: vec![],
+                created_at: at,
+                updated_at: at + (index as f64) / 1000000.0,
+            };
+            store.save_task(&original).unwrap();
+            let receipt = store
+                .native_work_prepare(
+                    "source",
+                    &original.id,
+                    &json!({"taskId":original.id}),
+                    Some(&original),
+                )
+                .unwrap();
+            let mut next = original.clone();
+            next.text = "Updated outcome".into();
+            store
+                .native_work_track(
+                    "source",
+                    receipt["operationId"].as_str().unwrap(),
+                    &next,
+                    Some(&original),
+                    false,
+                    None,
+                )
+                .unwrap();
+            let mut dependency = next.clone();
+            dependency.id = format!("dependency-{index}");
+            dependency.parent_task_id = next.id.clone();
+            store.save_task(&dependency).unwrap();
+            let retry = store
+                .native_work_prepare(
+                    "source",
+                    &format!("retry-{index}"),
+                    &json!({"taskId":next.id,"parentTaskId":dependency.id}),
+                    Some(&next),
+                )
+                .unwrap();
+            let mut linked = next.clone();
+            linked.parent_task_id = dependency.id.clone();
+            assert!(store
+                .native_work_track(
+                    "source",
+                    retry["operationId"].as_str().unwrap(),
+                    &linked,
+                    Some(&next),
+                    false,
+                    None
+                )
+                .is_err());
+            dependency.parent_task_id.clear();
+            store.save_task(&dependency).unwrap();
+            store
+                .native_work_track(
+                    "source",
+                    retry["operationId"].as_str().unwrap(),
+                    &linked,
+                    Some(&next),
+                    false,
+                    None,
+                )
+                .unwrap();
+        }
     }
 }
