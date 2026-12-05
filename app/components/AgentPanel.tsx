@@ -34,6 +34,17 @@ import {WorkingBubbles} from "./WorkingBubbles";
 
 /// What the person said needs no label: it is the one that sits on the
 /// right, in its own tint.
+const FOLD_SENTENCES = 5;
+
+/// Folds a long message of yours (typically dictated) to three lines so it doesn't fill the screen; click to read it all.
+function LongMessage({ text, children }: { text: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  if ((text.match(/[.!?](\s|$)/g)?.length ?? 0) <= FOLD_SENTENCES) return <>{children}</>;
+  return <div className="min-w-0 flex-1 cursor-pointer" title={open ? "Fold" : "Unfold"} onClick={event => { if (!window.getSelection()?.toString() && !(event.target as HTMLElement).closest("a,button")) setOpen(!open); }}>
+    <div className={open ? "" : "line-clamp-3"}>{children}</div>
+  </div>;
+}
+
 const MINE: EntryKind[] = ["you", "received"];
 
 const TAG: Partial<Record<EntryKind, { label: string; tone: string }>> = {
@@ -1467,7 +1478,7 @@ const Message = memo(function Message({
                   {entry.kind === "coordination" && entry.origin && <CoordinationSource origin={entry.origin} onOpen={onOpenAgent} />}
                 </span>
               )}
-              <ConversationPublication.Provider value={{before:entry.id,results:entry.sourceResults}}><Said text={delegated ? entry.text.slice(0, -workerSuffix.length) : entry.text} detail={entry.detail} owner={{agentId:entry.agentId,entryId:entry.id}} /></ConversationPublication.Provider>
+              <LongMessage text={entry.kind === "you" ? entry.text : ""}><ConversationPublication.Provider value={{before:entry.id,results:entry.sourceResults}}><Said text={delegated ? entry.text.slice(0, -workerSuffix.length) : entry.text} detail={entry.detail} owner={{agentId:entry.agentId,entryId:entry.id}} /></ConversationPublication.Provider></LongMessage>
               {delegated && <button type="button" onClick={() => onOpenAgent(entry.detail)}
                 aria-label="Open delegated conversation" title="Open delegated conversation"
                 className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center text-faint hover:text-ink">
