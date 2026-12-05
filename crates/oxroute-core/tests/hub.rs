@@ -4795,3 +4795,24 @@ async fn native_coordination_preserves_stopped_recipients_for_both_delivery_mode
     assert_eq!(w.hub.store.agent(&recipient.id).unwrap().unwrap().stall_reason.as_deref(),Some("stopped"));
     assert_eq!(w.hub.store.pending_focus_messages().unwrap().len(),2);
 }
+
+#[tokio::test]
+async fn focus_projects_connector_outputs_on_every_turn_origin() {
+    let w = world(Mode::Ask, false).await;
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    for origin in ["direct", "automatic", "event"] {
+        let before = w.calls.lock().unwrap().started.len();
+        match origin {
+            "direct" => w.hub.say_to(&focus.id, "Inspect the current request").await.unwrap(),
+            "automatic" => w.hub.ask_quietly(&focus.id, "Inspect retained work", "Local observation").await.unwrap(),
+            _ => w.hub.wake_once(&focus.id, "projection-event", "Inspect the available event", "").await.unwrap(),
+        }
+        assert!(settle(|| w.calls.lock().unwrap().started.len() > before).await);
+        let inputs = w.calls.lock().unwrap().started[before].1.clone();
+        assert!(inputs.iter().filter_map(TurnInput::as_text).any(|text|
+            text.contains("Decode stored tool-output strings privately")
+                && text.contains("exclude recursive tool-output fields")
+                && text.contains("semantic scalars")), "Missing projection guidance for {origin}");
+        assert!(settle(|| w.hub.store.agent(&focus.id).unwrap().unwrap().status != AgentStatus::Working).await);
+    }
+}

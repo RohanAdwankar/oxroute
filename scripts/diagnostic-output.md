@@ -108,6 +108,16 @@ const shape = projectDiagnostic(raw, value => {
 text(shape);
 ```
 
+## Connector Results
+
+Decode stored tool-output strings privately before applying diagnostic budgets.
+A JSON-encoded output is still a raw envelope until parsed. Choose one equivalent
+structured or rendered payload, exclude recursive tool-output fields, and emit
+only explicitly selected semantic scalars once under the whole-call budget.
+Passing a raw-wrapper byte limit does not make the wrapper a semantic projection.
+Do not emit both `content` and `structuredContent`, or copy nested result/history
+fields through a selected parent record.
+
 After inspecting the actual schema, decode one representation once and supply an
 explicit semantic scalar projection for each selected record, including a single
 record. Selecting a whole record can retain nested source content even when it
@@ -117,6 +127,29 @@ only after `projectDiagnostic` returns. The
 function checks nested array/map cardinality and the complete serialized UTF-8
 size before returning any output. Keep recursive tool content and binary payloads
 out of the selection. Preserve requested artifact delivery separately.
+
+For an inspected stored JSON result with an equivalent structured payload, select
+that payload and leave the other representation private. This example projects
+conversation metadata only; it deliberately excludes each entry's raw output.
+
+<!-- connector-projection-example -->
+```js
+const decoded = JSON.parse(savedEntry.output);
+const payload = decoded.structuredContent;
+const diagnostic = projectDiagnostic(payload, value => ({
+  status: value.status,
+  entries: value.entries.map(entry => ({id: entry.id, kind: entry.kind})),
+}), {bytes: 1500, items: 10});
+text(diagnostic);
+```
+
+For a rendered-only JSON shape, use
+`const payload = JSON.parse(decoded.content[0].text);` instead of the structured
+payload assignment; do not emit both. If the question concerns an executed
+operation, inspect its owning output separately and select the actual operation,
+subject and result from its declared schema. Keep unresolved envelopes private
+and emit shape/count metadata until their boundaries are established. Apply one
+aggregate projection to all intended outputs before the first emission.
 
 For rendered multi-message results, parse the response privately into individual
 messages before selecting diagnostic content. Select only needed metadata,

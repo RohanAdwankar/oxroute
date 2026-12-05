@@ -70,3 +70,23 @@ try {
  await writeFile(file,'{"selected":true}');withheld(run('error("private-value")'));
  console.log('Diagnostic projection passed selection, sibling-map isolation, nested cardinality, aggregate UTF-8 bytes, multi-output and no-partial-output checks.');
 } finally {await rm(directory,{recursive:true,force:true});}
+
+// Exercise the maintained recipe against interchangeable duplicated envelopes.
+const connectorGuide = await readFile(new URL('../scripts/diagnostic-output.md', import.meta.url), 'utf8');
+const connectorRecipe = connectorGuide.split('<!-- connector-projection-example -->\n```js\n')[1].split('\n```')[0];
+for (const count of [1, 3]) {
+ const entries = Array.from({length: count}, (_, id) => ({id, kind: id % 2 ? 'said' : 'worked', output: JSON.stringify({content: [{type: 'text', text: 'Nested source material'.repeat(500)}]})}));
+ const payload = {status: 'completed', entries};
+ for (const renderedOnly of [false, true]) {
+  const content = [{type: 'text', text: JSON.stringify(payload)}];
+  const envelope = renderedOnly ? {content} : {structuredContent: payload, content};
+  const renderedAssignment = 'const payload = JSON.parse(decoded.content[0].text);';
+  assert.ok(connectorGuide.includes(renderedAssignment));
+  const recipe = renderedOnly ? connectorRecipe.replace('const payload = decoded.structuredContent;', renderedAssignment) : connectorRecipe;
+  const emitted = [];
+  runInNewContext(recipe, {savedEntry: {output: JSON.stringify(envelope)}, projectDiagnostic, text: value => emitted.push(value)});
+  assert.equal(emitted.length, 1, 'One equivalent representation is emitted once');
+  assert.deepEqual(JSON.parse(emitted[0]), {status: 'completed', entries: entries.map(({id, kind}) => ({id, kind}))});
+  assert.ok(Buffer.byteLength(emitted[0]) <= 1500);
+ }
+}
