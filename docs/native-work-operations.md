@@ -18,6 +18,16 @@ and uses the existing payload-bound Focus message queue. A delivery error return
 arguments; accepted tracking and accepted or unconfirmed delivery are not replayed.
 A new runtime invocation with identical content remains a distinct intention.
 
+Acceptance and receipt refresh verify the saved sender, recipient, text, urgency
+and title against the original operation. Delegation preserves the complete declared
+text; the matching task and explicit source references travel in queue context.
+Text bounds count Unicode characters, with separate bounded response pages.
+
+SQLite validates changed task links inside every write transaction, including
+existing HTTP, CLI and UI paths. Updates compare the complete inspected task row;
+matching timestamps alone cannot overwrite a concurrent approval or assignment.
+Installing the graph guards preserves existing rows and unrelated metadata edits.
+
 Retry identity comes from Codex's MCP thread, turn and call metadata, or Claude's
 native tool-use metadata plus the harness's session header. JSON-RPC request IDs
 and payload equality are never used to infer intention identity. Operation identity

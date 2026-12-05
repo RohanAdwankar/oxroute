@@ -39,8 +39,8 @@ struct Delegation {
 fn bounded<'a>(value: Option<&'a str>, label: &str, max: usize) -> Result<&'a str> {
     let value = value.context(format!("{label} is required"))?;
     anyhow::ensure!(
-        !value.trim().is_empty() && value.len() <= max,
-        "{label} must contain 1–{max} bytes"
+        !value.trim().is_empty() && value.chars().count() <= max,
+        "{label} must contain 1–{max} characters"
     );
     Ok(value)
 }
@@ -115,7 +115,7 @@ impl Hub {
         let offset = command.offset.unwrap_or(0);
         let limit = command.limit.unwrap_or(10).clamp(1, 25);
         let page = |rows: Vec<Value>| {
-            let mut budget = 16000usize;
+            let mut budget = 64000usize;
             let total = rows.len();
             let mut output = Vec::new();
             for row in rows.into_iter().skip(offset).take(limit) {
@@ -132,17 +132,17 @@ impl Hub {
             ("manage_tasks", Some("receipt")) => {
                 let id = bounded(command.operation_id.as_deref(), "operationId", 128)?;
                 let receipt = self.store.native_work_receipt(sender, id, None)?;
-                if let Some(target) = receipt["delivery"]["targetId"].as_str() {
-                    if let Ok(mut delivery) = self.focus_message_delivery(id, target) {
-                        delivery["requestId"] = json!(id);
-                        delivery["targetId"] = json!(target);
-                        return self.store.native_work_delivery(
-                            sender,
-                            id,
-                            &delivery,
-                            delivery_status(&delivery),
-                        );
-                    }
+                let request = self.store.native_work_request(sender, id)?;
+                let original: Command = serde_json::from_value(request["arguments"].clone())?;
+                if let Some(delegation) = &original.delegation {
+                    let delivery =
+                        self.native_work_delivery_receipt(sender, id, &receipt, delegation);
+                    return self.store.native_work_delivery(
+                        sender,
+                        id,
+                        &delivery,
+                        delivery_status(&delivery),
+                    );
                 }
                 return Ok(receipt);
             }
@@ -169,7 +169,7 @@ impl Hub {
                         .filter(|n| n.task_id == task_id)
                         .map(|n| {
                             let mut value = serde_json::to_value(n).unwrap();
-                            if n.text.len() > 4000 {
+                            if n.text.chars().count() > 4000 {
                                 value["text"] =
                                     json!(n.text.chars().take(1000).collect::<String>());
                                 value["truncated"] = json!(true);
@@ -301,8 +301,19 @@ impl Hub {
                     "explicit reuse leaves the task unchanged"
                 );
             }
-            validate_task_parent(&tasks, &next.id, &next.parent_task_id)?;
-            validate_task_dependency(&tasks, &next.id, next.status, &next.blocked_by_task_id)?;
+            if create || update && task.is_some_and(|old| old.parent_task_id != next.parent_task_id)
+            {
+                validate_task_parent(&tasks, &next.id, &next.parent_task_id)?;
+            }
+            if create
+                || update
+                    && task.is_some_and(|old| {
+                        old.status != next.status
+                            || old.blocked_by_task_id != next.blocked_by_task_id
+                    })
+            {
+                validate_task_dependency(&tasks, &next.id, next.status, &next.blocked_by_task_id)?;
+            }
             let note_text = if name == "task_notes" {
                 command.text.as_deref()
             } else {
@@ -322,17 +333,6 @@ impl Hub {
                     })
                 })
                 .transpose()?;
-            if let Some(delegation) = &command.delegation {
-                bounded(
-                    Some(&delegation_message(
-                        &next.id,
-                        delegation,
-                        command.source.as_ref(),
-                    )?),
-                    "delegation message",
-                    16000,
-                )?;
-            }
             receipt = self.store.native_work_track(
                 sender,
                 &id,
@@ -343,17 +343,11 @@ impl Hub {
             )?;
             self.emit(Event::Sync);
         }
-        if let Some(delegation) = command.delegation {
+        if let Some(delegation) = &command.delegation {
             // This UUID is persisted before dispatch. Existing delivery code binds its full payload.
-            let message = delegation_message(
-                receipt["tracking"]["task"]["id"]
-                    .as_str()
-                    .context("saved tracking has no task")?,
-                &delegation,
-                command.source.as_ref(),
-            )?;
+            let message = delegation.text.as_str();
             let accepted = self
-                .focus_message_delivery(&id, &delegation.target_id)
+                .bound_native_delivery(sender, &id, &receipt, delegation)
                 .ok()
                 .is_some_and(|d| {
                     matches!(
@@ -374,11 +368,7 @@ impl Hub {
                 )
                 .await
             };
-            let mut delivery = self
-                .focus_message_delivery(&id, &delegation.target_id)
-                .unwrap_or_else(|_| json!({"state":"not_accepted"}));
-            delivery["requestId"] = json!(id);
-            delivery["targetId"] = json!(delegation.target_id);
+            let mut delivery = self.native_work_delivery_receipt(sender, &id, &receipt, delegation);
             if let Err(error) = result {
                 delivery["error"] = json!(error.to_string());
             }
@@ -390,29 +380,48 @@ impl Hub {
         receipt["meaning"]=json!("Saved tracking is separate from internal delivery. Delivery acceptance is neither completed work nor human approval.");
         Ok(receipt)
     }
+    fn bound_native_delivery(
+        &self,
+        sender: &str,
+        id: &str,
+        receipt: &Value,
+        delegation: &Delegation,
+    ) -> Result<Value> {
+        anyhow::ensure!(
+            receipt["tracking"]["task"]["id"].is_string(),
+            "saved tracking has no task"
+        );
+        self.store.verify_focus_message(
+            id,
+            sender,
+            &delegation.target_id,
+            &delegation.text,
+            delegation.urgent,
+            delegation.title.as_deref().map(str::trim),
+        )?;
+        self.focus_message_delivery(id, &delegation.target_id)
+    }
+
+    fn native_work_delivery_receipt(
+        &self,
+        sender: &str,
+        id: &str,
+        receipt: &Value,
+        delegation: &Delegation,
+    ) -> Value {
+        let mut delivery = self
+            .bound_native_delivery(sender, id, receipt, delegation)
+            .unwrap_or_else(|error| json!({"state":"not_accepted","error":error.to_string()}));
+        delivery["requestId"] = json!(id);
+        delivery["targetId"] = json!(delegation.target_id);
+        delivery
+    }
 }
 
 fn task_summary(task: &TaskItem) -> Value {
     let mut text = task.text.chars();
     let summary: String = text.by_ref().take(500).collect();
     json!({"id":task.id,"text":summary,"truncated":text.next().is_some(),"status":task.status,"agentId":task.agent_id,"parentTaskId":task.parent_task_id,"blockedByTaskId":task.blocked_by_task_id,"updatedAt":task.updated_at})
-}
-
-fn delegation_message(
-    task_id: &str,
-    delegation: &Delegation,
-    source: Option<&Origin>,
-) -> Result<String> {
-    let reference = source
-        .map(|s| {
-            serde_json::to_string(s).map(|value| format!("\nExplicit request source: {value}"))
-        })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(format!(
-        "Task reference: {task_id}\n{}{reference}",
-        delegation.text
-    ))
 }
 
 fn delivery_status(delivery: &Value) -> &'static str {

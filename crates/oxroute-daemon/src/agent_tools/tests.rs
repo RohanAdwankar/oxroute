@@ -574,3 +574,141 @@ async fn installed_runtime(claude: bool, binary: String) {
     drop(hub);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_work_receipts_bind_payload_and_preserve_declared_unicode_limits() {
+    let root = std::env::temp_dir().join(uuid_id());
+    std::fs::create_dir_all(&root).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hub = fixture(&root, &listener.local_addr().unwrap().to_string());
+    let mut focus = hub.create_agent(None).unwrap();
+    focus.stall_reason = Some("stopped".into());
+    hub.store.save_agent(&focus).unwrap();
+    let mut worker = hub.create_agent(None).unwrap();
+    worker.stall_reason = Some("stopped".into());
+    hub.store.save_agent(&worker).unwrap();
+    let other = hub.create_agent(None).unwrap();
+    hub.store.set("focus.agent", &focus.id).unwrap();
+    let focus_native = hub.native_tools(&focus.id).unwrap();
+    let worker_native = hub.native_tools(&worker.id).unwrap();
+    let other_native = hub.native_tools(&other.id).unwrap();
+    let server = serve_fixture(hub.clone(), listener).await;
+    let source = hub
+        .store
+        .add_entry(
+            &focus.id,
+            1.0,
+            oxroute_core::model::EntryKind::You,
+            "Track the supplied source",
+            "",
+            "",
+        )
+        .unwrap();
+    let note = "界".repeat(4000);
+    let title = "界".repeat(160);
+    let text = "界".repeat(16000);
+    let unicode=mcp(&focus_native.url,&focus_native.token,"track_and_delegate",json!({"text":"界".repeat(500),"note":note,"source":{"agentId":focus.id,"requestEntryId":source.id},"delegation":{"targetId":worker.id,"text":text,"title":title}}),"unicode-limits").await;
+    let receipt = &unicode["result"]["structuredContent"];
+    assert_eq!(unicode["result"]["isError"], false, "{unicode}");
+    assert_eq!(receipt["status"], "queued");
+    assert_eq!(receipt["tracking"]["note"]["text"], note);
+    let context = hub
+        .store
+        .focus_message_context(receipt["operationId"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        context["tracking"]["taskId"],
+        receipt["tracking"]["task"]["id"]
+    );
+    assert_eq!(context["tracking"]["source"]["requestEntryId"], source.id);
+    let page = mcp(
+        &focus_native.url,
+        &focus_native.token,
+        "task_notes",
+        json!({"action":"list","taskId":receipt["tracking"]["task"]["id"]}),
+        "unicode-readback",
+    )
+    .await;
+    assert_eq!(
+        page["result"]["structuredContent"]["records"][0]["text"],
+        note
+    );
+    assert!(page.to_string().len() < 65000);
+    let too_long = mcp(
+        &focus_native.url,
+        &focus_native.token,
+        "task_notes",
+        json!({"action":"add","taskId":receipt["tracking"]["task"]["id"],"text":"界".repeat(4001)}),
+        "unicode-over-bound",
+    )
+    .await;
+    assert_eq!(too_long["result"]["isError"], true);
+
+    hub.store
+        .set_agent_archived(&focus.id, true, false)
+        .unwrap();
+    let args = json!({"text":"Retain payload ownership","note":"Track the explicit source boundary.","delegation":{"targetId":focus.id,"text":"Expected authorized handoff content."}});
+    let partial = mcp(
+        &worker_native.url,
+        &worker_native.token,
+        "track_and_delegate",
+        args.clone(),
+        "partial-payload",
+    )
+    .await;
+    let id = partial["result"]["structuredContent"]["operationId"]
+        .as_str()
+        .unwrap();
+    assert_eq!(partial["result"]["structuredContent"]["status"], "partial");
+    hub.store
+        .set_agent_archived(&focus.id, false, false)
+        .unwrap();
+    let collision = mcp(
+        &other_native.url,
+        &other_native.token,
+        "send_agent_message",
+        json!({"targetId":focus.id,"text":"Independent sender and content.","requestId":id}),
+        "foreign-ledger",
+    )
+    .await;
+    assert_eq!(collision["result"]["isError"], false);
+    hub.store.finish_focus_message(id).unwrap();
+    let mut resume = args;
+    resume["operationId"] = json!(id);
+    let resumed = mcp(
+        &worker_native.url,
+        &worker_native.token,
+        "track_and_delegate",
+        resume,
+        "resume-collision",
+    )
+    .await;
+    assert_eq!(resumed["result"]["structuredContent"]["status"], "partial");
+    assert_eq!(
+        resumed["result"]["structuredContent"]["delivery"]["state"],
+        "not_accepted"
+    );
+    let read = mcp(
+        &worker_native.url,
+        &worker_native.token,
+        "manage_tasks",
+        json!({"action":"receipt","operationId":id}),
+        "read-collision",
+    )
+    .await;
+    assert_eq!(read["result"]["structuredContent"]["status"], "partial");
+    assert_eq!(
+        read["result"]["structuredContent"]["delivery"]["state"],
+        "not_accepted"
+    );
+    assert_eq!(
+        hub.store.focus_message_delivery(id).unwrap()["state"],
+        "accepted",
+        "the foreign accepted message is preserved independently"
+    );
+    server.abort();
+    let _ = server.await;
+    drop(hub);
+    std::fs::remove_dir_all(root).unwrap();
+}

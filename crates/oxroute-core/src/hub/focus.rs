@@ -282,12 +282,12 @@ impl Hub {
         anyhow::ensure!(sender==focus || target==focus,"internal coordination must involve Focus");
         anyhow::ensure!(self.store.agent(sender)?.is_some()&&!self.store.agent_archived(sender)?,"choose an existing unarchived sender");
         anyhow::ensure!(sender!=target,"choose another agent");
-        anyhow::ensure!(!text.trim().is_empty()&&text.len()<=16000,"message must contain 1–16000 bytes");
+        anyhow::ensure!(!text.trim().is_empty()&&text.chars().count()<=16000,"message must contain 1–16000 characters");
         uuid::Uuid::parse_str(request).context("requestId must be a UUID")?;
         anyhow::ensure!(self.store.agent(target)?.is_some()&&!self.store.agent_archived(target)?,"choose an existing unarchived agent");
         let title=title.map(str::trim);
         anyhow::ensure!(title.is_none()||sender==focus,"only Focus may supply a recipient title");
-        anyhow::ensure!(title.is_none_or(|title|!title.is_empty()&&title.len()<=160),"title must contain 1–160 bytes");
+        anyhow::ensure!(title.is_none_or(|title|!title.is_empty()&&title.chars().count()<=160),"title must contain 1–160 characters");
         if let Some(entry)=self.store.enqueue_focus_message(request,sender,target,text,urgent,title)? {
             self.emit(Event::Timeline{entry:Box::new(entry)});
             if title.is_some() {self.emit(Event::Sync);}

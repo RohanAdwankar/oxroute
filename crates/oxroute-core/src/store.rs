@@ -515,6 +515,7 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        conn.execute_batch(include_str!("store/task-graph.sql"))?;
         inbox_context::backfill(&conn)?;
         let reader = if let Some(path) = conn.path().filter(|path| !path.is_empty()) {
             let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -528,6 +529,7 @@ impl Store {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        conn.execute_batch(include_str!("store/task-graph.sql"))?;
         inbox_context::backfill(&conn)?;
         Ok(Store {
             conn: Mutex::new(conn),
@@ -968,6 +970,20 @@ impl Store {
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Compare the full inspected row; timestamps alone are not mutation versions.
+    fn task_matches(c:&Connection,expected:&TaskItem)->Result<bool> {
+        Ok(c.query_row("SELECT text=?2 AND status=?3 AND blocked_by_task_id=?4 AND agent_id=?5 AND position=?6 AND json(images)=json(?7) AND created_at=?8 AND updated_at=?9 AND parent_task_id=?10 FROM tasks WHERE id=?1",params![expected.id,expected.text,expected.status.as_str(),expected.blocked_by_task_id,expected.agent_id,expected.position,serde_json::to_string(&expected.images)?,expected.created_at,expected.updated_at,expected.parent_task_id],|row|row.get(0)).optional()?.unwrap_or(false))
+    }
+
+    pub fn save_task_checked(&self,task:&TaskItem,expected:&TaskItem)->Result<()> {
+        self.with(|c| {
+            let tx=c.unchecked_transaction()?;
+            anyhow::ensure!(task.id==expected.id && Self::task_matches(&tx,expected)?,"task changed since inspection; inspect it before a new operation");
+            tx.execute("UPDATE tasks SET text=?1,status=?2,blocked_by_task_id=?3,agent_id=?4,position=?5,images=?6,updated_at=?7,parent_task_id=?8 WHERE id=?9",params![task.text,task.status.as_str(),task.blocked_by_task_id,task.agent_id,task.position,serde_json::to_string(&task.images)?,task.updated_at,task.parent_task_id,task.id])?;
+            tx.commit()?;Ok(())
         })
     }
 
@@ -2185,15 +2201,26 @@ impl Store {
     /// Queue-time versions come from immutable entry order, not message claims.
     pub fn focus_message_context(&self, id: &str) -> Result<Option<serde_json::Value>> {
         self.read(|c| {
-            let queued = c.query_row("SELECT e.id,e.at,m.sender,m.target FROM focus_messages m JOIN entries e ON e.item_id=m.id AND e.agent_id=m.target AND e.origin=m.sender AND e.kind='coordination' WHERE m.id=?1", [id], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,f64>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?))).optional()?;
-            let Some((entry,at,sender,target)) = queued else {return Ok(None)};
+            let queued = c.query_row("SELECT e.id,e.at,m.sender,m.target,m.text,m.urgent,m.title FROM focus_messages m JOIN entries e ON e.item_id=m.id AND e.agent_id=m.target AND e.origin=m.sender AND e.kind='coordination' WHERE m.id=?1", [id], |row| Ok((row.get::<_,i64>(0)?,row.get::<_,f64>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,bool>(5)?,row.get::<_,Option<String>>(6)?))).optional()?;
+            let Some((entry,at,sender,target,text,urgent,title)) = queued else {return Ok(None)};
             let version = |agent: &str| -> Result<serde_json::Value> {
                 let human = |before: i64| -> Result<i64> {Ok(c.query_row("SELECT COALESCE(MAX(id),0) FROM entries WHERE agent_id=?1 AND id<?2 AND kind IN ('you','received')",params![agent,before],|row|row.get(0))?)};
                 let prior = human(entry)?;
                 let current = human(i64::MAX)?;
                 Ok(serde_json::json!({"agentId":agent,"humanEntryAtQueue":prior,"humanEntryNow":current,"humanContextAdvanced":current>prior}))
             };
-            Ok(Some(serde_json::json!({"requestId":id,"queuedEntryId":entry,"queuedAt":at,"source":version(&sender)?,"recipient":version(&target)?,"authority":"internal_context_only"})))
+            let mut context=serde_json::json!({"requestId":id,"queuedEntryId":entry,"queuedAt":at,"source":version(&sender)?,"recipient":version(&target)?,"authority":"internal_context_only"});
+            if let Some((payload,receipt))=c.query_row("SELECT payload,receipt FROM native_work_operations WHERE id=?1 AND actor=?2",params![id,sender],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).optional()? {
+                let payload:serde_json::Value=serde_json::from_str(&payload)?;let receipt:serde_json::Value=serde_json::from_str(&receipt)?;
+                let delegation=&payload["arguments"]["delegation"];
+                let title_matches=delegation["title"].as_str().map(str::trim)==title.as_deref();
+                if payload["tool"]=="track_and_delegate" && delegation["targetId"]==target && delegation["text"]==text && delegation["urgent"].as_bool().unwrap_or(false)==urgent && title_matches && receipt["tracking"]["status"]=="saved" {
+                    let mut tracking=serde_json::json!({"taskId":receipt["tracking"]["task"]["id"]});
+                    if let Some(source)=payload["arguments"].get("source") {tracking["source"]=source.clone();}
+                    context["tracking"]=tracking;
+                }
+            }
+            Ok(Some(context))
         })
     }
     pub fn begin_focus_steering(&self,id:&str,session:&str,turn:&str)->Result<bool> {
@@ -2206,6 +2233,15 @@ impl Store {
             tx.execute("UPDATE kv SET value=json_set(value,'$.state','steered','$.reason','Runtime accepted internal context for the active turn') WHERE key=?1",[format!("focus-steering:{id}")])?;
             tx.execute("INSERT OR REPLACE INTO kv(key,value) VALUES(?1,'steered')",[format!("focus-delivered:{id}")])?;
             tx.execute("UPDATE focus_messages SET accepted=1 WHERE id=?1",[id])?;tx.commit()?;Ok(())})
+    }
+
+    /// Delivery status is meaningful only for the immutable, fully matching request.
+    pub fn verify_focus_message(&self,id:&str,sender:&str,target:&str,text:&str,urgent:bool,title:Option<&str>)->Result<()> {
+        self.read(|c| {
+            let matches=c.query_row("SELECT sender=?2 AND target=?3 AND text=?4 AND urgent=?5 AND title IS ?6 FROM focus_messages WHERE id=?1",params![id,sender,target,text,urgent,title],|row|row.get::<_,bool>(0)).optional()?;
+            anyhow::ensure!(matches==Some(true),"saved delivery does not match the operation sender and payload");
+            Ok(())
+        })
     }
 
     pub fn focus_message_delivery(&self,id:&str)->Result<serde_json::Value> {
@@ -2719,10 +2755,11 @@ mod tests {
             parent_task_id: parent.into(), blocked_by_task_id: if status == TaskStatus::Blocked { "foreign".into() } else { String::new() },
             position: 2.0, images: vec!["evidence.png".into()], created_at: 1.0, updated_at: 1.0,
         };
-        for (id, status) in [("open", TaskStatus::Incomplete), ("done", TaskStatus::Done), ("waiting", TaskStatus::WaitingForHuman), ("blocked", TaskStatus::Blocked), ("signed", TaskStatus::Complete)] {
+        store.save_task(&task("open", "owner", TaskStatus::Incomplete, "")).unwrap();
+        store.save_task(&task("foreign", "other", TaskStatus::Incomplete, "open")).unwrap();
+        for (id, status) in [("done", TaskStatus::Done), ("waiting", TaskStatus::WaitingForHuman), ("blocked", TaskStatus::Blocked), ("signed", TaskStatus::Complete)] {
             store.save_task(&task(id, "owner", status, "")).unwrap();
         }
-        store.save_task(&task("foreign", "other", TaskStatus::Incomplete, "open")).unwrap();
         store.save_task(&task("unassigned", "", TaskStatus::Incomplete, "open")).unwrap();
         let before = serde_json::to_value(store.tasks().unwrap()).unwrap();
         store.set_agent_archived("owner", true, false).unwrap();
@@ -2891,6 +2928,7 @@ mod tests {
             blocked_by_task_id: if status == TaskStatus::Blocked { "external".into() } else { String::new() },
             agent_id: format!("owner-{id}"), position: 3.0, images: vec!["evidence.png".into()], created_at: 1.0, updated_at: 1.0,
         };
+        store.save_task(&task("external", "", TaskStatus::Incomplete)).unwrap();
         for item in [task("ancestor", "", TaskStatus::Done), task("parent", "ancestor", TaskStatus::Done),
             task("child", "parent", TaskStatus::WaitingForHuman), task("nested", "child", TaskStatus::Blocked),
             task("open", "parent", TaskStatus::Incomplete), task("signed", "parent", TaskStatus::Complete),
