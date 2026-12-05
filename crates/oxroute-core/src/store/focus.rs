@@ -78,11 +78,11 @@ impl Store {
             let data = statement.query_map(params![source,item,offset as i64], |row| row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             let items = data.iter().map(|value| serde_json::from_str(value)).collect::<serde_json::Result<_>>()?;
             let mut checkpoints = std::collections::BTreeMap::new();
-            for source in ["slack", "outlook"] {
+            for source in ["slack", "outlook", "gmail"] {
                 if let Some(value) = c.query_row("SELECT value FROM kv WHERE key=?1", [format!("focus-inbox-checkpoint:{source}")], |row| row.get::<_,String>(0)).optional()? { checkpoints.insert(source.into(),value); }
             }
             let mut coverage=std::collections::BTreeMap::new();
-            for name in ["slack","outlook"] {
+            for name in ["slack","outlook","gmail"] {
                 if let Some(value)=c.query_row("SELECT value FROM kv WHERE key=?1",[format!("inbox-coverage:{name}")],|r|r.get::<_,String>(0)).optional()? {coverage.insert(name.into(),serde_json::from_str(&value)?);}
             }
             Ok(FocusInboxSnapshot {items,checkpoints,coverage,total,pending_count,next_offset:(offset.saturating_add(100)<total).then_some(offset.saturating_add(100)),checkpoint_meaning:"Manual observations only; not proof of source collection coverage"})
@@ -90,7 +90,7 @@ impl Store {
     }
 
     pub fn update_focus_inbox(&self, update: &FocusInboxUpdate, at: f64) -> Result<()> {
-        let valid_source = |source: &str| matches!(source,"slack"|"outlook");
+        let valid_source = |source: &str| matches!(source,"slack"|"outlook"|"gmail");
         anyhow::ensure!(update.items.len() <= 100 && update.checkpoints.len() <= 2, "inbox update too large");
         for (source, checkpoint) in &update.checkpoints {
             anyhow::ensure!(valid_source(source) && !checkpoint.is_empty() && checkpoint.len() <= 2000, "invalid inbox checkpoint");

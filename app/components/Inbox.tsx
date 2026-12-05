@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import { clip, clock, flatten } from "../lib/format";
-import {attention, type InboxRow} from "../lib/inbox";
+import {attention, sourceLabel, type InboxRow} from "../lib/inbox";
 import type { Agent, InboxItem } from "../lib/types";
 import { Icon } from "./Icon";
 import {api} from "../lib/api";
@@ -68,7 +68,7 @@ export function Inbox({
   const incomplete=connectors?.some(source=>source.configured&&(source.partial||source.error));
   const name = (id: string) => agents.find((a) => a.id === id)?.name || "Existing conversation";
   const [refreshing, setRefreshing] = useState(false);
-  const sourceStatus = connectors?.filter(source => source.configured).map(source => `${source.source === "outlook-inbox" ? "Outlook" : "Slack"}: ${source.error ? `${source.partial ? "partial sync: " : ""}${source.error}` : source.lastSync ? "synced" : "loading"}`).join("\n");
+  const sourceStatus = connectors?.filter(source => source.configured).map(source => `${sourceLabel(source.source)}: ${source.error ? `${source.partial ? "partial sync: " : ""}${source.error}` : source.lastSync ? "synced" : "loading"}`).join("\n");
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
@@ -218,7 +218,7 @@ function Row({item,selected,focused,onSelect,onAction,busy,targetAvailable,name}
     <button type="button" draggable onDragStart={event=>startInboxDrag(event,item)} onClick={()=>onSelect(item)} aria-label="Open Inbox item" title="Open or drag source" className="flex min-w-0 w-full cursor-pointer flex-col gap-[5px] text-left">
       <span className="flex min-w-0 max-w-full flex-wrap items-center gap-[7px]">
         <time dateTime={new Date((item.group?.latestAt??signal.at)*1000).toISOString()} title={new Date((item.group?.latestAt??signal.at)*1000).toLocaleString()} className="max-w-full shrink-0 tnum text-[9.5px] text-faint [overflow-wrap:anywhere]">{new Date((item.group?.latestAt??signal.at)*1000).toDateString()===new Date().toDateString()?clock(item.group?.latestAt??signal.at):new Date((item.group?.latestAt??signal.at)*1000).toLocaleDateString(undefined,{month:"short",day:"numeric"})}</time>
-        <span className="max-w-full shrink-0 tnum border border-rule px-[5px] text-[9.5px] text-mid [overflow-wrap:anywhere]">{signal.source==="outlook-inbox"?"Outlook":signal.source==="slack-inbox"?"Slack":signal.source}</span>
+        <span className="max-w-full shrink-0 tnum border border-rule px-[5px] text-[9.5px] text-mid [overflow-wrap:anywhere]">{sourceLabel(signal.source)}</span>
         {(item.display?.label??signal.label)&&<span title={item.display?.label??signal.label} className="min-w-0 max-w-full truncate tnum text-[9.5px] text-faint">{item.display?.label??signal.label}</span>}
       </span>
       {!selected&&<span className={`min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11.5px] leading-[1.4] ${waiting?"text-ink":"text-faint"}`}>{signal.text?preview:`${signal.attachments.length} attachment(s)`}</span>}

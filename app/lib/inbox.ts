@@ -12,7 +12,7 @@ export type InboxRow =
   | { kind: "band"; count: number };
 
 export const attention = (item:InboxItem) => {
-  const state=item.state!=="waiting"?"routed":item.review?.state??(["slack-inbox","outlook-inbox"].includes(item.signal.source)?"unreviewed":"response_needed");
+  const state=item.state!=="waiting"?"routed":item.review?.state??(["slack-inbox","outlook-inbox","gmail-inbox"].includes(item.signal.source)?"unreviewed":"response_needed");
   return item.contextSubmission&&["response_needed","unreviewed"].includes(state)?"context_submitted":state;
 };
 export const needsAttention = (item:InboxItem) => ["response_needed","unreviewed"].includes(attention(item));
@@ -26,3 +26,5 @@ export function inboxRows(items: InboxItem[], showDone: boolean): InboxRow[] {
     ...(showDone ? done.map((item): InboxRow => ({ kind: "item", item })) : []),
   ];
 }
+
+export const sourceLabel=(source:string)=>({"outlook-inbox":"Outlook","slack-inbox":"Slack","gmail-inbox":"Gmail"} as Record<string,string>)[source]??source;

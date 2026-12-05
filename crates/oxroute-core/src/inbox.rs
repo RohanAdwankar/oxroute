@@ -13,14 +13,17 @@ mod identities;
 
 pub const OUTLOOK: &str = "outlook-inbox";
 pub const SLACK: &str = "slack-inbox";
+pub const GMAIL: &str = "gmail-inbox";
 pub fn imported(source: &str) -> bool {
-    matches!(source, OUTLOOK | SLACK)
+    matches!(source, OUTLOOK | SLACK | GMAIL)
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub outlook_token_file: Option<PathBuf>,
+    /// Google authorized-user JSON (`client_id`, `client_secret`, `refresh_token`, `token_uri`) for `gmail.readonly`.
+    pub gmail_token_file: Option<PathBuf>,
     pub slack_token_file: Option<PathBuf>,
     pub slack_app_token_file: Option<PathBuf>,
     #[serde(default)]
@@ -39,16 +42,13 @@ pub struct Status {
 }
 
 pub fn configured(hub: &Hub) -> bool {
-    hub.config.inbox.outlook_token_file.is_some() || hub.config.inbox.slack_token_file.is_some()
+    sources(hub).iter().any(|(_, path, _)| path.is_some())
 }
 
 pub fn statuses(hub: &Hub) -> Vec<Status> {
-    [
-        (OUTLOOK, &hub.config.inbox.outlook_token_file),
-        (SLACK, &hub.config.inbox.slack_token_file),
-    ]
+    sources(hub)
     .into_iter()
-    .map(|(source, path)| {
+    .map(|(source, path, _)| {
         let mut status: Status = hub
             .store
             .get(&format!("inbox-status:{source}"))
@@ -81,6 +81,8 @@ struct Reader {
     http: reqwest::Client,
     base: reqwest::Url,
     token_file: PathBuf,
+    /// The token file holds a Google refresh grant that is exchanged for an access token on each read.
+    google: bool,
 }
 #[derive(Debug)]
 struct HttpError(reqwest::StatusCode);
@@ -107,7 +109,29 @@ impl Reader {
                 .build()?,
             base: base.parse()?,
             token_file,
+            google: false,
         })
+    }
+    async fn token(&self) -> Result<String> {
+        let token = tokio::fs::read_to_string(&self.token_file)
+            .await
+            .context("read protected connector token file")?;
+        ensure!(!token.trim().is_empty(), "connector token file is empty");
+        if !self.google {
+            return Ok(token.trim().into());
+        }
+        let grant: Value = serde_json::from_str(&token).context("read Google authorization file")?;
+        let field = |key: &str| grant[key].as_str().context(format!("Google authorization file has no {key}"));
+        let response = self
+            .http
+            .post(field("token_uri")?)
+            .form(&[("client_id", field("client_id")?), ("client_secret", field("client_secret")?), ("refresh_token", field("refresh_token")?), ("grant_type", "refresh_token")])
+            .send()
+            .await
+            .map_err(|_| anyhow::anyhow!("Google token request failed"))?;
+        ensure!(response.status().is_success(), "Google rejected the refresh token (HTTP {})", response.status());
+        let access: Value = response.json().await.context("read Google token JSON")?;
+        Ok(access["access_token"].as_str().context("Google returned no access token")?.into())
     }
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
         let url = self.base.join(path)?;
@@ -115,15 +139,12 @@ impl Reader {
             url.origin() == self.base.origin(),
             "connector pagination changed origin"
         );
-        let token = tokio::fs::read_to_string(&self.token_file)
-            .await
-            .context("read protected connector token file")?;
-        ensure!(!token.trim().is_empty(), "connector token file is empty");
+        let token = self.token().await?;
         loop {
             let response = self
                 .http
                 .get(url.clone())
-                .bearer_auth(token.trim())
+                .bearer_auth(&token)
                 .query(query)
                 .header(
                     "Prefer",
@@ -158,18 +179,20 @@ impl Reader {
     }
 }
 
-fn sources(hub: &Hub) -> [(&'static str, Option<PathBuf>, &'static str); 2] {
+fn sources(hub: &Hub) -> [(&'static str, Option<PathBuf>, &'static str); 3] {
     [
+        (GMAIL, hub.config.inbox.gmail_token_file.clone(), "https://gmail.googleapis.com/"),
         (OUTLOOK, hub.config.inbox.outlook_token_file.clone(), "https://graph.microsoft.com/"),
         (SLACK, hub.config.inbox.slack_token_file.clone(), "https://slack.com/api/"),
     ]
 }
 
 async fn sync_source(hub: &Arc<Hub>, source: &str, path: PathBuf, base: &str) {
-    let _guard = hub.inbox_locks[usize::from(source == SLACK)].lock().await;
+    let _guard = hub.inbox_locks[[OUTLOOK, SLACK, GMAIL].iter().position(|name| *name == source).unwrap_or_default()].lock().await;
     let result = async {
-        let reader = Reader::new(base, path)?;
-        if source == OUTLOOK { outlook(hub, &reader).await } else { slack(hub, &reader).await }
+        let mut reader = Reader::new(base, path)?;
+        reader.google = source == GMAIL;
+        match source { OUTLOOK => outlook(hub, &reader).await, GMAIL => gmail(hub, &reader).await, _ => slack(hub, &reader).await }
     }.await;
     let mut status = statuses(hub).into_iter().find(|status| status.source == source).unwrap_or_default();
     match result {
@@ -328,6 +351,88 @@ async fn outlook(hub: &Arc<Hub>, reader: &Reader) -> Result<()> {
             return Ok(());
         }
     }
+}
+
+/// One Inbox row per Gmail thread: messages share the thread key, the history cursor survives restarts.
+async fn gmail(hub: &Arc<Hub>, reader: &Reader) -> Result<()> {
+    let profile = reader.get("gmail/v1/users/me/profile", &[]).await?;
+    let account = profile["emailAddress"].as_str().context("Gmail profile has no address")?;
+    hub.store.set(&format!("source-account:outlook:{account}"), &serde_json::to_string(&[account])?)?;
+    let key = format!("inbox-cursor:{GMAIL}:{account}");
+    let cursor = hub.store.get(&key)?.filter(|cursor| !cursor.is_empty());
+    let mut threads = std::collections::BTreeSet::new();
+    let mut latest = profile["historyId"].as_str().context("Gmail profile has no historyId")?.to_string();
+    let mut page: Option<String> = None;
+    loop {
+        let mut query = vec![("maxResults", "100")];
+        if let Some(page) = &page { query.push(("pageToken", page)); }
+        let response = match &cursor {
+            Some(cursor) => {
+                query.extend([("startHistoryId", cursor.as_str()), ("historyTypes", "messageAdded"), ("labelId", "INBOX")]);
+                match reader.get("gmail/v1/users/me/history", &query).await {
+                    // Gmail drops history older than about a week; restart from the seven-day import.
+                    Err(error) if error.downcast_ref::<HttpError>().is_some_and(|e| e.0 == reqwest::StatusCode::NOT_FOUND) => {
+                        hub.store.set(&key, "")?;
+                        return Err(error);
+                    }
+                    response => response?,
+                }
+            }
+            None => {
+                query.extend([("q", "in:inbox newer_than:7d")]);
+                reader.get("gmail/v1/users/me/threads", &query).await?
+            }
+        };
+        let found = if cursor.is_some() {
+            response["history"].as_array().into_iter().flatten().flat_map(|entry| entry["messagesAdded"].as_array().into_iter().flatten().filter_map(|added| added["message"]["threadId"].as_str())).collect::<Vec<_>>()
+        } else {
+            response["threads"].as_array().into_iter().flatten().filter_map(|thread| thread["id"].as_str()).collect()
+        };
+        threads.extend(found.into_iter().map(str::to_owned));
+        if cursor.is_some() { if let Some(id) = response["historyId"].as_str() { latest = id.into(); } }
+        match response["nextPageToken"].as_str() { Some(token) => page = Some(token.into()), None => break }
+    }
+    for thread in threads {
+        let thread = reader.get(&format!("gmail/v1/users/me/threads/{thread}"), &[("format", "full")]).await?;
+        let thread_id = thread["id"].as_str().context("Gmail thread has no id")?;
+        for message in thread["messages"].as_array().into_iter().flatten() {
+            let id = message["id"].as_str().context("Gmail message has no id")?;
+            let header = |name: &str| message["payload"]["headers"].as_array().into_iter().flatten().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).and_then(|h| h["value"].as_str()).unwrap_or_default();
+            let from = header("From");
+            let author = from.rsplit_once('<').map_or(from, |(_, address)| address.trim_end_matches('>')).trim();
+            let received = message["internalDate"].as_str().and_then(|ms| ms.parse::<f64>().ok()).map_or_else(now, |ms| ms / 1000.0);
+            let text = gmail_text(&message["payload"]).unwrap_or_else(|| message["snippet"].as_str().unwrap_or_default().into());
+            let signal = Signal {
+                id: new_id("sig"),
+                source: GMAIL.into(),
+                conversation: account.into(),
+                thread_key: thread_id.into(),
+                external_id: id.into(),
+                author: author.into(),
+                label: header("Subject").into(),
+                text,
+                attachments: vec![],
+                at: received,
+                root: true,
+            };
+            if author.eq_ignore_ascii_case(account) { hub.store.cache_inbox_context(&signal)?; continue; }
+            let revision = message["internalDate"].as_str().unwrap_or(id);
+            hub.import_collected(signal, &format!("https://mail.google.com/mail/u/{account}/#inbox/{thread_id}"), author, revision, received).await?;
+        }
+    }
+    hub.store.set(&key, &latest)?;
+    hub.emit(Event::Sync);
+    Ok(())
+}
+
+/// The first `text/plain` body in a Gmail MIME tree.
+fn gmail_text(part: &Value) -> Option<String> {
+    use base64::Engine;
+    if part["mimeType"] == "text/plain" {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(part["body"]["data"].as_str()?.trim_end_matches('=')).ok()?;
+        return String::from_utf8(bytes).ok();
+    }
+    part["parts"].as_array()?.iter().find_map(gmail_text)
 }
 
 async fn slack(hub: &Arc<Hub>, reader: &Reader) -> Result<()> {
@@ -537,6 +642,67 @@ mod tests {
         (axum::http::StatusCode::OK, Json(value))
     }
     #[tokio::test]
+    async fn gmail_collects_one_row_per_thread_and_resumes_from_its_history_cursor() -> Result<()> {
+        use base64::Engine;
+        let encode = |text: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(text);
+        let message = move |id: &str, from: &str, text: &str, at: u64| json!({"id":id,"threadId":"thread","internalDate":at.to_string(),"snippet":"snippet","payload":{"mimeType":"multipart/alternative","headers":[{"name":"From","value":from},{"name":"Subject","value":"Capacity report"}],"parts":[{"mimeType":"text/html","body":{"data":encode("<p>html</p>")}},{"mimeType":"text/plain","body":{"data":encode(text)}}]}});
+        let scratch = std::env::temp_dir().join(new_id("gmail-inbox"));
+        tokio::fs::create_dir_all(&scratch).await?;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/", listener.local_addr()?);
+        let token = scratch.join("token");
+        tokio::fs::write(&token, json!({"client_id":"id","client_secret":"secret","refresh_token":"refresh","token_uri":format!("{base}token")}).to_string()).await?;
+        let reads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let app = Router::new().fallback(axum::routing::any({
+            let (reads, round) = (reads.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+            move |request: axum::http::Request<axum::body::Body>| {
+                let (reads, round) = (reads.clone(), round.clone());
+                async move {
+                    let uri = request.uri().to_string();
+                    reads.lock().unwrap().push(format!("{} {} {:?}", request.method(), uri, request.headers().get("authorization")));
+                    let second = round.load(std::sync::atomic::Ordering::SeqCst) > 0;
+                    Json(match request.uri().path() {
+                        "/token" => json!({"access_token":"short-lived"}),
+                        "/gmail/v1/users/me/profile" => json!({"emailAddress":"owner@example.test","historyId":if second {"20"} else {"10"}}),
+                        "/gmail/v1/users/me/threads" => json!({"threads":[{"id":"thread"}]}),
+                        "/gmail/v1/users/me/history" => { round.store(2, std::sync::atomic::Ordering::SeqCst); json!({"history":[{"messagesAdded":[{"message":{"id":"third","threadId":"thread"}}]}],"historyId":"25"}) }
+                        "/gmail/v1/users/me/threads/thread" => {
+                            let mut messages = vec![message("first", "Sender <sender@example.test>", "Current observations", 1_000), message("mine", "owner@example.test", "Context from owner", 2_000)];
+                            if second { messages.push(message("third", "sender@example.test", "New observation", 3_000)); } else { round.store(1, std::sync::atomic::Ordering::SeqCst); }
+                            json!({"id":"thread","messages":messages})
+                        }
+                        _ => panic!("unexpected gmail request"),
+                    })
+                }
+            }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = crate::Config::load()?;
+        config.inbox = Config {gmail_token_file: Some(token.clone()), ..Default::default()};
+        config.min_free_bytes = 0;
+        let hub = Hub::new(config, crate::Store::open(scratch.join("state.sqlite3"))?);
+        sync_source(&hub, GMAIL, token.clone(), &base).await;
+        let status = statuses(&hub).into_iter().find(|status| status.source == GMAIL).unwrap();
+        assert!(status.configured && status.last_sync.is_some() && status.error.is_none(), "{:?}", status.error);
+        assert_eq!(hub.store.get("inbox-cursor:gmail-inbox:owner@example.test")?.as_deref(), Some("10"));
+        let rows = hub.store.inbox(10)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].signal.text.contains("Current observations") && !rows[0].signal.text.contains("html"), "{}", rows[0].signal.text);
+        assert_eq!(hub.store.get(&format!("inbox-url:{}", rows[0].signal.id))?.as_deref(), Some("https://mail.google.com/mail/u/owner@example.test/#inbox/thread"));
+        sync_source(&hub, GMAIL, token, &base).await;
+        let rows = hub.store.inbox(10)?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].signal.text.contains("New observation"));
+        assert_eq!(hub.store.get("inbox-cursor:gmail-inbox:owner@example.test")?.as_deref(), Some("25"));
+        let reads = reads.lock().unwrap();
+        assert!(reads.iter().any(|read| read.contains("startHistoryId=10") && read.contains("Bearer short-lived")));
+        assert!(reads.iter().all(|read| read.starts_with("GET") || read.contains("/token")));
+        server.abort();
+        tokio::fs::remove_dir_all(scratch).await?;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn refresh_serializes_collection_and_retains_source_state() -> Result<()> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let scratch = std::env::temp_dir().join(new_id("inbox-refresh"));
@@ -722,7 +888,7 @@ mod tests {
         hub.set_mode(crate::Mode::Auto)?;
         let reader = Reader::new(&base, token.clone())?;
         tokio::join!(sync_source(&hub, OUTLOOK, token.clone(), &base), sync_source(&hub, SLACK, token.clone(), &base));
-        assert!(statuses(&hub).iter().all(|status| status.last_sync.is_some() && status.error.is_none()));
+        assert!(statuses(&hub).iter().filter(|status| status.configured).all(|status| status.last_sync.is_some() && status.error.is_none()));
         let items = hub.store.inbox(10)?;
         assert_eq!(items.len(), 2);
         assert!(items
@@ -1089,7 +1255,7 @@ async fn slack_events(hub: Arc<Hub>, reader: Reader, app_token_file: PathBuf) ->
     let opened = reader
         .http
         .post(reader.base.join("apps.connections.open")?)
-        .bearer_auth(token.trim())
+        .bearer_auth(&token)
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Slack event connection failed"))?

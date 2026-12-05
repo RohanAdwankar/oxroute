@@ -1148,7 +1148,7 @@ export default function Home() {
       if (destination) {
         clearRouting();
         showAgent(destination);
-      } else if (["slack-inbox","outlook-inbox"].includes(item.signal.source)) openRouting(item, snapshot.agents);
+      } else if (["slack-inbox","outlook-inbox","gmail-inbox"].includes(item.signal.source)) openRouting(item, snapshot.agents);
       return;
     }
     openRouting(item, snapshot.agents);

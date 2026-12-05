@@ -373,6 +373,7 @@ impl Config {
                 slack_app_token_file: from_env(&["OXROUTE_SLACK_INBOX_APP_TOKEN_FILE"]).map(|p|expand(&p)).or(file.inbox.slack_app_token_file.map(|p|expand(&p.to_string_lossy()))),
                 slack_channels: file.inbox.slack_channels,
                 slack_arrivals_since: from_env(&["OXROUTE_SLACK_INBOX_ARRIVALS_SINCE"]).map(|value|value.parse::<f64>().context("invalid Slack arrival source cutoff")).transpose()?.or(file.inbox.slack_arrivals_since),
+                gmail_token_file: from_env(&["OXROUTE_GMAIL_TOKEN_FILE"]).map(|p|expand(&p)).or(file.inbox.gmail_token_file.map(|p|expand(&p.to_string_lossy()))),
                 outlook_token_file: from_env(&["OXROUTE_OUTLOOK_TOKEN_FILE"]).map(|p|expand(&p)).or(file.inbox.outlook_token_file.map(|p|expand(&p.to_string_lossy()))),
                 slack_token_file: from_env(&["OXROUTE_SLACK_INBOX_TOKEN_FILE"]).map(|p|expand(&p)).or(file.inbox.slack_token_file.map(|p|expand(&p.to_string_lossy()))),
             },

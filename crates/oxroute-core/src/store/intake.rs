@@ -86,8 +86,8 @@ impl Store {
     }
     pub fn intake_context(&self)->Result<serde_json::Value> {
         let (pending,total)=self.read(|c|{
-            let total:usize=c.query_row("SELECT count(*) FROM signals WHERE source IN ('slack-inbox','outlook-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id)",[],|r|r.get(0))?;
-            let mut query=c.prepare("SELECT * FROM signals WHERE source IN ('slack-inbox','outlook-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id) ORDER BY at DESC,rowid DESC LIMIT 50")?;
+            let total:usize=c.query_row("SELECT count(*) FROM signals WHERE source IN ('slack-inbox','outlook-inbox','gmail-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id)",[],|r|r.get(0))?;
+            let mut query=c.prepare("SELECT * FROM signals WHERE source IN ('slack-inbox','outlook-inbox','gmail-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id) ORDER BY at DESC,rowid DESC LIMIT 50")?;
             let items=query.query_map([],read_item)?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((items,total))
         })?;
