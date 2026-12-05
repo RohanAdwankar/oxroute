@@ -9,3 +9,5 @@ Owned terminal panes notify their conversation when human input or new output ne
 - Background notices cannot cross a human stop or wake an archived conversation. A revoked owner grant pauses observation delivery. Surviving tmux sessions reattach; observation never recreates a missing shell.
 
 The notice directs the owner to read current output and execution state. Output arrival is not proof of command success; only an actual exit status establishes completion.
+
+Terminal request failures identify input, output, resize, history, access, priority or session operations. Recovery clears only the matching operation's error. A lost input response leaves delivery unconfirmed: successful polling preserves terminal output without replaying accepted input.
