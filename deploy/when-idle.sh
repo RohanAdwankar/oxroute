@@ -64,7 +64,15 @@ print(root)
 ' /tmp "$state")
 backup=$(mktemp -d "$backup_root/oxroute-deploy.XXXXXX")
 export TMPDIR=$backup
-cleanup() { rm -rf -- "$backup"; rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next" "$math.next"; }
+recovery_required=false
+cleanup() {
+  if test "$recovery_required" = true; then
+    printf 'Recovery data retained: %s\n' "$backup" >&2
+  else
+    rm -rf -- "$backup"
+  fi
+  rm -f -- "$binary.next" "$agent_binary.next" "$tui_binary.next" "$web.next" "$math.next"
+}
 trap cleanup EXIT
 snapshot_ready=false
 cp -a "$binary" "$backup/oxrouted"
@@ -80,6 +88,7 @@ task_status() {
 }
 rollback() {
   trap - ERR
+  trap '' TERM INT HUP
   # Keep the handoff guard present while any active turn finishes.
   drain_known_turns
   systemctl --user stop oxroute-web.service oxroute.service
@@ -116,6 +125,7 @@ rollback() {
   curl --retry 300 --retry-max-time 300 --max-time 5 --retry-delay 1 --retry-connrefused -fsS "$api/api/health" >/dev/null
   # A deployment failure must not replace human decisions or task dependencies.
   printf '%s\n' 'Deployment failed; previous release and review records restored. Task states preserved.' >&2
+  recovery_required=false
   cleanup
 }
 if ! idle; then
@@ -130,6 +140,10 @@ ln -s "$release/web" "$web.next"
 ln -s "$release/math" "$math.next"
 if ! idle; then exit 0; fi
 trap rollback ERR
+trap 'rollback; exit 143' TERM
+trap 'rollback; exit 130' INT
+trap 'rollback; exit 129' HUP
+recovery_required=true
 systemctl --user stop oxroute-web.service oxroute.service
 uv run --no-project python "$repository/deploy/database-backup.py" backup-stopped "$database" "$backup/database.sqlite3.gz"
 snapshot_ready=true
@@ -238,7 +252,8 @@ jq -c '.workstreams[]?' "$request" | while IFS= read -r item; do
   curl -fsS --max-time 10 -X PUT "$api/api/agents/$(jq -er .agentId <<< "$item")/workstream" \
     -H 'Content-Type: application/json' -d "$(jq -c .brief <<< "$item")" >/dev/null
 done
-trap - ERR
+trap - ERR TERM INT HUP
+recovery_required=false
 task_status done "Deployed after all active turns finished. Live daemon, frontend build ID, Tab correction, wrapping and review browser checks passed."
 mv "$request" "$state/deployed.json"
 request=$state/deployed.json
