@@ -40,11 +40,13 @@ impl Terminals {
             Some(event) => self.hub.store.get(&format!("terminal-activity-receipt:{}", event.id))?.is_some(),
             None => true,
         };
-        if accepted {
-            if record.activity.pending.is_some() {
+        let epoch = self.hub.store.get(&format!("quiet-stop:{}", record.terminal.agent_id))?;
+        let superseded = record.activity.pending.as_ref().is_some_and(|event| event.epoch != epoch);
+        if accepted || superseded {
+            if accepted && record.activity.pending.is_some() {
                 record.activity.last_notice = now();
             }
-            record.activity.pending = Some(self.activity_event(&record.terminal.agent_id, true)?);
+            record.activity.pending = Some(Pending { id: new_id("terminal-activity"), epoch, human: true });
             self.save_activity(&records)?;
         } else if let Some(event) = record.activity.pending.as_mut().filter(|event| !event.human) {
             event.human = true;

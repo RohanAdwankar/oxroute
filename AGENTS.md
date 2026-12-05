@@ -40,3 +40,5 @@ Request failure labels must identify the actual endpoint operation and describe 
 Acknowledging an accepted event must retain delivery bounds even when newer pending activity replaces its generation. Persist the acceptance boundary before replacing pending identity, and clear only the acknowledged generation.
 
 Automatic protocol traffic and human actions need distinct delivery and recovery identities even when they share an endpoint. Background success cannot resolve uncertainty about a different accepted action; retain visibility of non-request failures when centralizing network errors.
+
+Coalescing must preserve cancellation generations: fresh activity after an explicitly accepted resumption cannot be absorbed by a canceled pending event. Preserve stop protection without discarding newly authorized activity.
