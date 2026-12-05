@@ -15,7 +15,11 @@ pub async fn call(State(hub): Hubs, Path(agent): Path<String>, headers: HeaderMa
         "tools/call" => {
             let name=request.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
             let arguments=request.pointer("/params/arguments").cloned().unwrap_or_else(||json!({}));
-            let (value,error)=match hub.call_agent_tool(&agent,name,arguments).await {
+            let outcome=if oxroute_core::hub::work_tools::NAMES.contains(&name) {
+                let runtime=runtime_identity(&request,&headers);
+                hub.call_native_work(&agent,name,arguments,runtime.as_deref()).await
+            }else{hub.call_agent_tool(&agent,name,arguments).await};
+            let (value,error)=match outcome {
                 Ok(value)=>(value,false),
                 Err(error)=>(json!({"status":"error","error":error.to_string()}),true),
             };
@@ -24,4 +28,21 @@ pub async fn call(State(hub): Hubs, Path(agent): Path<String>, headers: HeaderMa
         _ => return Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Unknown method"}})).into_response(),
     };
     Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
+}
+
+#[cfg(test)]
+mod tests;
+
+fn runtime_identity(request:&Value,headers:&HeaderMap)->Option<String> {
+    let meta=request.pointer("/params/_meta")?;
+    let field=|value:&Value|value.as_str().filter(|s|!s.is_empty() && s.len()<=512).map(str::to_owned);
+    if let Some(call)=field(&meta["claudecode/toolUseId"]) {
+        let session=headers.get("x-oxroute-runtime-session")?.to_str().ok()?;
+        if session.is_empty() || session.len()>512 {return None;}
+        return Some(json!(["claude",session,call]).to_string());
+    }
+    let thread=field(&meta["threadId"])?;
+    let turn=field(&meta["x-codex-turn-metadata"]["turn_id"])?;
+    let call=field(&meta["callId"])?;
+    Some(json!(["codex",thread,turn,call]).to_string())
 }
