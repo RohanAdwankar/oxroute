@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS native_work_operations (
  id TEXT PRIMARY KEY, actor TEXT NOT NULL, runtime_key TEXT NOT NULL, payload TEXT NOT NULL, receipt TEXT NOT NULL,
  UNIQUE(actor,runtime_key)
 );
+CREATE TABLE IF NOT EXISTS native_work_task_bases (
+ operation_id TEXT PRIMARY KEY REFERENCES native_work_operations(id), snapshot TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS task_priorities (
  task_id TEXT PRIMARY KEY, basis TEXT NOT NULL, details TEXT NOT NULL
 );

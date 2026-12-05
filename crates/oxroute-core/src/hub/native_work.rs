@@ -236,7 +236,7 @@ impl Hub {
         let mut receipt = if let Some(id) = &command.operation_id {
             self.store.native_work_receipt(sender, id, Some(&payload))?
         } else {
-            self.store.native_work_prepare(sender,runtime_key.context("runtime call identity missing; use the configured native runtime or resume a saved operationId")?,&payload)?
+            self.store.native_work_prepare(sender,runtime_key.context("runtime call identity missing; use the configured native runtime or resume a saved operationId")?,&payload,if name=="manage_tasks" && command.action.as_deref()==Some("update") {task}else{None})?
         };
         let id = receipt["operationId"]
             .as_str()

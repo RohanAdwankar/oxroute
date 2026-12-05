@@ -26,6 +26,8 @@ Text bounds count Unicode characters, with separate bounded response pages.
 SQLite validates changed task links inside every write transaction, including
 existing HTTP, CLI and UI paths. Updates compare the complete inspected task row;
 matching timestamps alone cannot overwrite a concurrent approval or assignment.
+The original update snapshot persists before validation and remains fixed across
+failed attempts and restarts. A changed task requires a new operation after inspection.
 Installing the graph guards preserves existing rows and unrelated metadata edits.
 
 Retry identity comes from Codex's MCP thread, turn and call metadata, or Claude's
