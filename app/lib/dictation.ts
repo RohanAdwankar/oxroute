@@ -6,6 +6,7 @@ type Recognition = { continuous: boolean; interimResults: boolean; lang: string;
 type Constructor = new () => Recognition;
 
 const TURN_END_MS = 2500;
+const ECHO_TAIL_MS = 800;
 
 /** Speech to text through the browser's own recognizer; finished phrases are joined and sent to `onText` once speech has been quiet for `TURN_END_MS`. Listening pauses while `hold` is true. */
 export function useDictation(onText: (text: string) => void, hold = false) {
@@ -78,7 +79,7 @@ export function useDictation(onText: (text: string) => void, hold = false) {
       fail(messages[code] ?? `Speech recognition stopped (${code}). Try the microphone again.`);
     };
     recognition.onresult = ({ resultIndex, results }) => {
-      if (session.current !== recognition) return;
+      if (session.current !== recognition || paused.current) return;
       clearTimeout(timer.current);
       for (let i = resultIndex; i < results.length; i++) {
         const text = results[i][0].transcript.trim();
@@ -111,7 +112,7 @@ export function useDictation(onText: (text: string) => void, hold = false) {
   useEffect(() => {
     if (!listening) return;
     if (hold) { stop(); setStatus("Speaking…"); }
-    else start();
+    else { const wait = setTimeout(start, ECHO_TAIL_MS); return () => clearTimeout(wait); } // Let the room's echo of the voice die out.
   }, [listening, hold, start, stop]);
   useEffect(() => () => { enabled.current = false; stop(); }, [stop]);
 
