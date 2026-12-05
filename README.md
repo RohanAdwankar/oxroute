@@ -255,6 +255,17 @@ instructions prohibit obtaining that credential or calling the human control
 routes. This follows the terminal pane's single-user consent model, rather
 than providing isolation from an agent with arbitrary access to the host.
 
+### Browser discovery
+
+Without `OXROUTE_BROWSER_EXECUTABLE`, the daemon uses the first of `chromium`,
+`chromium-browser` and `google-chrome` on PATH, then the newest Playwright
+headless shell or Chromium under `PLAYWRIGHT_BROWSERS_PATH` and
+`~/.cache/ms-playwright`. If the browser needs shared libraries the host lacks,
+`deploy/install-browser-libs.sh` installs them without root into
+`~/.local/share/oxroute/browser-libs` (override with `OXROUTE_BROWSER_LIBS`),
+which the daemon adds to `LD_LIBRARY_PATH`. Startup failures list the missing
+libraries and where they were searched.
+
 ### Linux browser sandbox setup
 
 `deploy/install-browser.sh` installs the browser release pinned in
@@ -265,8 +276,7 @@ and 1 GiB free on `/opt` are required. The installer does not start browsers,
 restart Oxroute, replace another browser, or change global namespace settings.
 Run it from the tracked checkout as an administrator, then configure
 `OXROUTE_BROWSER_EXECUTABLE=/opt/oxroute-browser/current/chrome` in Oxroute's
-service environment. Existing executable overrides and `chromium` on PATH
-remain supported. Updating the pinned release and rerunning the installer
+service environment. Existing executable overrides remain supported. Updating the pinned release and rerunning the installer
 updates future browser launches; existing browser processes keep their version.
 
 The AppArmor rule grants `userns` only to browser executables beneath the

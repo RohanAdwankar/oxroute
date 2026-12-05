@@ -205,6 +205,51 @@ impl Session {
     }
 }
 
+const BROWSER_NAMES: [&str; 3] = ["chromium", "chromium-browser", "google-chrome"];
+
+fn playwright_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    std::env::var_os("PLAYWRIGHT_BROWSERS_PATH").map(PathBuf::from).into_iter()
+        .chain([home.join(".cache/ms-playwright")]).collect()
+}
+
+/// Directory of user-installed shared libraries the browser may need.
+fn browser_libs() -> PathBuf {
+    std::env::var_os("OXROUTE_BROWSER_LIBS").map(PathBuf::from).unwrap_or_else(|| {
+        PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share/oxroute/browser-libs")
+    })
+}
+
+fn missing_libs(executable: &std::path::Path, libs: &std::path::Path) -> Vec<String> {
+    let out = std::process::Command::new("ldd").arg(executable).env("LD_LIBRARY_PATH", libs).output();
+    let text = out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    text.lines().filter(|l| l.contains("not found")).filter_map(|l| l.split_whitespace().next()).map(String::from).collect()
+}
+
+/// Explicit override, then PATH names, then the newest Playwright headless shell or Chromium.
+fn find_browser(override_path: Option<std::ffi::OsString>, path: Option<std::ffi::OsString>, roots: &[PathBuf]) -> Result<PathBuf> {
+    if let Some(explicit) = override_path {
+        return Ok(PathBuf::from(explicit));
+    }
+    let on_path = std::env::split_paths(&path.unwrap_or_default())
+        .flat_map(|dir| BROWSER_NAMES.map(|name| dir.join(name)))
+        .find(|candidate| candidate.is_file());
+    if let Some(found) = on_path {
+        return Ok(found);
+    }
+    for (prefix, binary) in [("chromium_headless_shell-", "chrome-headless-shell-linux64/chrome-headless-shell"), ("chromium-", "chrome-linux64/chrome")] {
+        for root in roots {
+            let newest = std::fs::read_dir(root).into_iter().flatten().flatten()
+                .filter_map(|entry| Some((entry.file_name().to_str()?.strip_prefix(prefix)?.parse::<u32>().ok()?, entry.path().join(binary))))
+                .filter(|(_, exe)| exe.is_file()).max_by_key(|(revision, _)| *revision);
+            if let Some((_, exe)) = newest {
+                return Ok(exe);
+            }
+        }
+    }
+    anyhow::bail!("No browser found. Searched OXROUTE_BROWSER_EXECUTABLE (unset), PATH for {}, and Playwright browsers under {:?}", BROWSER_NAMES.join(", "), roots)
+}
+
 impl Live {
     async fn shutdown(mut self) {
         // Explicit shutdown is required: the daemon exits without running Drop.
@@ -222,9 +267,16 @@ impl Live {
         if port_file.exists() {
             tokio::fs::remove_file(&port_file).await?;
         }
-        let executable =
-            std::env::var("OXROUTE_BROWSER_EXECUTABLE").unwrap_or_else(|_| "chromium".into());
+        let executable = find_browser(
+            std::env::var_os("OXROUTE_BROWSER_EXECUTABLE"),
+            std::env::var_os("PATH"),
+            &playwright_roots(),
+        )?;
+        let libs = browser_libs();
         let mut command = Command::new(&executable);
+        if libs.is_dir() {
+            command.env("LD_LIBRARY_PATH", &libs);
+        }
         let sandbox_requested = std::env::var("OXROUTE_BROWSER_SANDBOX").as_deref() != Ok("false");
         if !sandbox_requested {
             command.arg("--no-sandbox");
@@ -233,10 +285,10 @@ impl Live {
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg("about:blank")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-            .kill_on_drop(true).spawn().with_context(|| format!("Starting {executable}; set OXROUTE_BROWSER_EXECUTABLE to an installed Chromium executable"))?;
+            .kill_on_drop(true).spawn().with_context(|| format!("Starting {}", executable.display()))?;
         let port = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
-                if let Some(status) = child.try_wait()? { anyhow::bail!("Chromium exited ({status}); verify OXROUTE_BROWSER_EXECUTABLE and sandbox support"); }
+                if let Some(status) = child.try_wait()? { anyhow::bail!("Chromium {} exited ({status}); missing shared libraries (searched {}): {:?}; otherwise verify sandbox support", executable.display(), libs.display(), missing_libs(&executable, &libs)); }
                 if let Ok(data) = tokio::fs::read_to_string(&port_file).await {
                     if let Some(port) = data.lines().next().and_then(|s| s.parse::<u16>().ok()) { return Ok::<_, anyhow::Error>(port); }
                 }
@@ -1130,4 +1182,35 @@ async fn perform(live: &mut Live, input: Input) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod discovery {
+    use super::*;
+    use std::fs;
+
+    fn exe(path: &std::path::Path) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "").unwrap();
+    }
+
+    #[test]
+    fn search_order_is_override_then_path_then_newest_playwright() {
+        let root = std::env::temp_dir().join(new_id("browser-discovery"));
+        let (bin, pw) = (root.join("bin"), root.join("pw"));
+        let roots = [pw.clone()];
+        assert!(find_browser(None, None, &roots).unwrap_err().to_string().contains("No browser found"));
+        for revision in [1200, 1255, 999] {
+            exe(&pw.join(format!("chromium-{revision}/chrome-linux64/chrome")));
+        }
+        assert!(find_browser(None, None, &roots).unwrap().ends_with("chromium-1255/chrome-linux64/chrome"));
+        exe(&pw.join("chromium_headless_shell-1243/chrome-headless-shell-linux64/chrome-headless-shell"));
+        assert!(find_browser(None, None, &roots).unwrap().to_str().unwrap().contains("headless_shell-1243"));
+        exe(&bin.join("google-chrome"));
+        assert_eq!(find_browser(None, Some(bin.clone().into()), &roots).unwrap(), bin.join("google-chrome"));
+        exe(&bin.join("chromium"));
+        assert_eq!(find_browser(None, Some(bin.clone().into()), &roots).unwrap(), bin.join("chromium"));
+        assert_eq!(find_browser(Some("/x/chrome".into()), Some(bin.into()), &roots).unwrap(), PathBuf::from("/x/chrome"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
