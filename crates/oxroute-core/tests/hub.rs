@@ -4763,3 +4763,15 @@ async fn a_note_written_by_an_agent_wakes_no_one() {
     assert_eq!(w.calls.lock().unwrap().started.len(), turns);
     assert!(w.hub.task_notes().unwrap().iter().any(|note| note.text == "marker-agent-note" && note.agent_id == agent));
 }
+
+#[tokio::test]
+async fn an_empty_fork_can_merge_without_history_injection_support() {
+    let w = build(Mode::Auto, Harnessed { backend: Backend::ClaudeCode, inject: false, ..Default::default() }).await;
+    w.hub.accept(signal("100.0", "100.0", "Review the local context")).await.unwrap();
+    assert!(settle(|| w.hub.store.agents(10).unwrap()[0].status == AgentStatus::Complete).await);
+    let parent = w.hub.store.agents(10).unwrap()[0].clone();
+    let child = w.hub.fork(&parent.id).await.unwrap();
+    assert_eq!(w.hub.merge(&child.id).await.unwrap().id, parent.id);
+    assert!(w.hub.store.agent_archived(&child.id).unwrap());
+    assert!(w.calls.lock().unwrap().injected.is_empty());
+}

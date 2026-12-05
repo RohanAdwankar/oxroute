@@ -71,10 +71,6 @@ impl Hub {
             "a fork can only merge into the same backend"
         );
         anyhow::ensure!(
-            self.harness(parent.backend).capabilities().inject,
-            "this backend cannot merge forks"
-        );
-        anyhow::ensure!(
             self.store
                 .timeline(child_id, usize::MAX)?
                 .iter()
@@ -128,7 +124,9 @@ impl Hub {
             if self
                 .store
                 .fork_merge(&intent.child_id)?
-                .is_none_or(|saved| saved.state != "queued")
+                .is_none_or(|saved| {
+                    saved.state != "queued" || saved.operation_id != intent.operation_id
+                })
             {
                 continue;
             }

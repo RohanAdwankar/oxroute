@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ForkMerge {
+    pub operation_id: String,
     pub child_id: String,
     pub parent_id: String,
     pub state: String,
@@ -61,7 +62,7 @@ impl Store {
                 if saved.state == "queued" || (saved.state == "done" && archived) { return Ok(saved); }
                 after_entry = if saved.state == "done" { saved.through_entry } else { saved.after_entry };
             }
-            let intent = ForkMerge { child_id: child.into(), parent_id: parent.into(), state: "queued".into(), error: None, after_entry, through_entry: 0 };
+            let intent = ForkMerge { operation_id: crate::model::new_id("fork-merge"), child_id: child.into(), parent_id: parent.into(), state: "queued".into(), error: None, after_entry, through_entry: 0 };
             tx.execute("INSERT OR REPLACE INTO kv(key,value) VALUES(?1,?2)", params![key, serde_json::to_string(&intent)?])?;
             for agent in [child, parent] {
                 tx.execute("INSERT INTO entries(agent_id,at,kind,text) VALUES(?1,?2,'notice','Fork merge queued')", params![agent, crate::model::now()])?;
@@ -85,7 +86,7 @@ impl Store {
             let key = format!("fork-merge:{}", intent.child_id);
             let raw: String = tx.query_row("SELECT value FROM kv WHERE key=?1", [&key], |r| r.get(0))?;
             let mut saved: ForkMerge = serde_json::from_str(&raw)?;
-            if saved.state != "queued" { return Ok(false); }
+            if saved.state != "queued" || saved.operation_id != intent.operation_id { return Ok(false); }
             anyhow::ensure!(saved.parent_id == intent.parent_id, "the merge destination changed");
             let pair: i64 = tx.query_row("SELECT COUNT(*) FROM agents WHERE id IN (?1,?2)", params![saved.child_id,saved.parent_id], |row| row.get(0))?;
             anyhow::ensure!(pair == 2, "a merge conversation no longer exists");
@@ -110,5 +111,66 @@ impl Store {
             tx.commit()?;
             Ok(true)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stale_completion_cannot_finish_a_restored_forks_new_merge() {
+        let store = Store::in_memory().unwrap();
+        store
+            .with(|c| {
+                for id in ["parent", "branch"] {
+                    c.execute(
+                        "INSERT INTO agents(id,name,backend,model) VALUES(?1,?1,'codex','fixture')",
+                        [id],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        store
+            .add_entry(
+                "branch",
+                crate::model::now(),
+                EntryKind::ForkedFrom,
+                "Parent context",
+                "parent",
+                "",
+            )
+            .unwrap();
+        let first = store.request_fork_merge("branch", "parent").unwrap();
+        let through = store.latest_entry_id("branch").unwrap().unwrap();
+        assert!(store
+            .finish_fork_merge(&first, through, "First request", "First result")
+            .unwrap());
+        store.set_agent_archived("branch", false, false).unwrap();
+        store
+            .add_entry(
+                "branch",
+                crate::model::now(),
+                EntryKind::You,
+                "Additional request",
+                "",
+                "",
+            )
+            .unwrap();
+        let next = store.request_fork_merge("branch", "parent").unwrap();
+        let through = store.latest_entry_id("branch").unwrap().unwrap();
+        assert!(
+            !store
+                .finish_fork_merge(&first, through, "Stale request", "Stale result")
+                .unwrap(),
+            "A delayed worker must not commit a later merge intention"
+        );
+        assert_eq!(store.fork_merge("branch").unwrap().unwrap().state, "queued");
+        assert!(!store.agent_archived("branch").unwrap());
+        assert!(store
+            .finish_fork_merge(&next, through, "Additional request", "Additional result")
+            .unwrap());
+        assert_eq!(store.merged_context("parent", 0).unwrap().len(), 2);
     }
 }
