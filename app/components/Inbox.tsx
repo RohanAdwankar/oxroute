@@ -9,6 +9,7 @@ import { Icon } from "./Icon";
 import {api} from "../lib/api";
 import {startInboxDrag} from "../lib/inbox-context";
 import {ConversationLink} from "./ConversationLink";
+import {GmailAccess} from "./GmailAccess";
 import {sourcePreview,sourceSegments,sourceText} from "../lib/inbox-text";
 
 function SourceText({source,text}: {source:string;text:string}) {
@@ -97,6 +98,7 @@ export function Inbox({
       </div>
 
       <div data-inbox-scroll className="quiet-scroll min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
+        <GmailAccess agents={agents} />
         {items.length === 0 && (
           <p className="px-[18px] py-6 text-[11.5px] text-faint">
             New incoming messages and direct mentions appear here.

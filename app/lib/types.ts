@@ -355,3 +355,6 @@ export type DaemonEvent =
   | { type: "turnStarted"; agentId: string }
   | { type: "turnFinished"; agentId: string; status: string }
   | { type: "notice"; text: string };
+
+/** Pending Gmail requests and the expiry (unix seconds) of each agent's active grant. */
+export type GmailAccess = { requests: {id: string; agentId: string; reason: string; at: number}[]; grants: Record<string, number> };
