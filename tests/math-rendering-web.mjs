@@ -15,6 +15,8 @@ ${currency}
 
 A $7 budget preserves $q^2$ inline.
 
+That saves about **$850** ($596 federal, $252 California), assuming a move, and $y^2$ stays math.
+
 Preserve **formatted prose**, [source](https://example.test/) and literal code:
 
 ~~~tex
@@ -47,14 +49,16 @@ try{
  });
  await page.goto(base+'/?agent='+agent.id);
  const rendered=page.locator('[data-entry="1"]');await rendered.locator('mjx-container').first().waitFor();
- assert.equal(await rendered.locator('mjx-container').count(),5);
+ assert.equal(await rendered.locator('mjx-container').count(),6);
  assert.ok((await rendered.locator('p').first().boundingBox()).height<60,'Inline equations stay in the prose line flow');
  assert.ok((await rendered.locator('pre').nth(0).innerText()).includes('\\[literal\\]'));
  assert.ok((await rendered.locator('pre').nth(1).innerText()).includes('x + literal'));
  assert.ok((await rendered.innerText()).includes('$literal$'));
  assert.ok((await rendered.innerText()).includes(currency),'Currency amounts and prose retain literal dollars and spaces');
  assert.ok((await rendered.innerText()).includes('A $7 budget preserves'),'Currency remains literal alongside genuine math');
- assert.equal(await rendered.locator('strong').innerText(),'formatted prose');
+ assert.ok((await rendered.innerText()).includes('That saves about $850 ($596 federal, $252 California), assuming'),'Bold and parenthesised amounts stay literal');
+ assert.equal(await rendered.locator('strong').first().innerText(),'$850');
+ assert.equal(await rendered.locator('strong').last().innerText(),'formatted prose');
  assert.equal(await rendered.getByRole('link',{name:'source',exact:true}).getAttribute('href'),'https://example.test/');
  const cdp=await page.context().newCDPSession(page);
  if(process.env.MATH_SCREENSHOTS)await mkdir(process.env.MATH_SCREENSHOTS,{recursive:true});

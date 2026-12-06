@@ -30,7 +30,7 @@ for(const text of [
 }
 for(const text of [
  'Budget $7 for $x^2$ and $12 for \\(y+1\\).',
- 'Budget $7 hosting then $2x+1$ and $12 support.',
+ 'Budget $7 hosting then $x+1$ and $12 support.',
 ]){
  assert.equal(mathParts(text).filter(part=>part.math!==undefined).length,text.includes('y+1')?2:1,'Currency does not consume a later math opener');
 }
@@ -38,7 +38,12 @@ for(const text of ['Pay $65 for an adult ($30 fee and $35 tax) but $x^2$ is math
  const found=mathParts(text).filter(part=>part.math!==undefined).map(part=>part.math);
  assert.equal(found.length,1,'Currency in prose never pairs into math beside real math');assert.ok(/^(x\^2|a\+b)$/.test(found[0]));
 }
-for(const expression of ['$2+3$','$2 x$','$2 x $','$ 2 + 3 $','$2xy$3','$2 cost$3','$2 cost $now',String.raw`$2 \mathrm{cost} $`,String.raw`$2 \mathrm{cost} $3`])assert.equal(mathParts(expression).filter(part=>part.math!==undefined).length,1,'Numeric inline math remains supported');
+for(const expression of ['$ 2 + 3 $','$x+2$','$$2+3$$',String.raw`\(2+3\)`])assert.equal(mathParts(expression).filter(part=>part.math!==undefined).length,1,'Math not opened by a digit remains supported');
+for(const text of ['That saves about **$850** ($596 federal, $252 California), assuming a move.','Costs: **$5**, _$6_, ($7), [$8] and **($9 and $10)**.','Totals $2+3, $4x and $5.']){
+ const pieces=mathParts(text);assert.equal(pieces.map(part=>part.text).join(''),text);
+ assert.equal(pieces.filter(part=>part.math!==undefined).length,0,'A dollar before a digit is currency inside markdown markers and parentheses');
+}
+for(const text of ['Saves **$850** ($596 and $252) with $x^2$ and $$a+b$$.','($3) then **$4**, $\\alpha$ and \\(y\\) cost $5.'])assert.equal(mathParts(text).filter(part=>part.math!==undefined).length,text.includes('alpha')?2:2,'Real math beside bold and parenthesised amounts');
 const parts=mathParts(source);
 for(const formula of [String.raw`\(r^2+1\)`,String.raw`\[\frac{r}{s}\]`])for(const amount of ['4.25M','1,240']){
  const text=`**Allocation:** $${amount} + $0. Retain ${formula}. **Reserve:** $2.`;
