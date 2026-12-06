@@ -48,6 +48,8 @@ struct FakeHarness {
     /// look at an agent mid-turn.
     hang: bool,
     start_error: bool,
+    /// When set, turns finish without saying anything.
+    silent: bool,
     open_error: bool,
     /// When set, the turn writes a file into the directory it was given,
     /// exactly as an agent producing a chart would.
@@ -79,6 +81,7 @@ impl FakeHarness {
             sessions: Mutex::new(0),
             hang,
             start_error: false,
+            silent: false,
             open_error: false,
             leave_artifacts: false,
             narrates: false,
@@ -153,6 +156,7 @@ impl Harness for FakeHarness {
             let session = session.to_string();
             let delay = self.delay;
             let narrates = self.narrates;
+            let silent = self.silent;
             tokio::spawn(async move {
                 if !delay.is_zero() {
                     tokio::time::sleep(delay).await;
@@ -165,11 +169,13 @@ impl Harness for FakeHarness {
                     });
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                let _ = events.send(HarnessEvent::Message {
-                    session: session.clone(),
-                    text: "done".into(),
-                    final_answer: true,
-                });
+                if !silent {
+                    let _ = events.send(HarnessEvent::Message {
+                        session: session.clone(),
+                        text: "done".into(),
+                        final_answer: true,
+                    });
+                }
                 let _ = events.send(HarnessEvent::TurnFinished {
                     session,
                     status: "completed".into(),
@@ -404,6 +410,7 @@ struct Harnessed {
     prediction_delay: Duration,
     hang: bool,
     start_error: bool,
+    silent: bool,
     open_error: bool,
     leave_artifacts: bool,
     narrates: bool,
@@ -423,6 +430,7 @@ impl Default for Harnessed {
             prediction_delay: Duration::ZERO,
             hang: false,
             start_error: false,
+            silent: false,
             open_error: false,
             leave_artifacts: false,
             narrates: false,
@@ -535,6 +543,7 @@ async fn build(mode: Mode, options: Harnessed) -> World {
 
     let harness = FakeHarness {
         start_error: options.start_error,
+        silent: options.silent,
         open_error: options.open_error,
         prediction_results: Mutex::new(options.predictions.into()),
         prediction_delay: options.prediction_delay,
@@ -2001,6 +2010,20 @@ async fn rename_reaches_the_store_and_the_thread() {
         .unwrap()
         .retitled
         .contains(&"ship the migration".to_string()));
+}
+
+#[tokio::test]
+async fn a_ui_question_whose_turn_ends_without_an_answer_still_reaches_slack() {
+    for (start_error, silent) in [(true, false), (false, true)] {
+        let w = build(Mode::Auto, Harnessed { start_error, silent, ..Harnessed::default() }).await;
+        w.hub.accept(signal("100.0", "100.0", "the task")).await.unwrap();
+        let agent = w.hub.store.agents(10).unwrap()[0].id.clone();
+        w.hub.say_to(&agent, "one more thing").await.unwrap();
+        assert!(
+            settle(|| w.posts.lock().unwrap().replies.iter().any(|(thread, text)| thread == "100.0" && text.starts_with("> one more thing\n\n"))).await,
+            "the question never reached Slack (start_error {start_error}, silent {silent})"
+        );
+    }
 }
 
 #[tokio::test]

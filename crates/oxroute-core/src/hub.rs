@@ -658,7 +658,7 @@ impl Hub {
                         let lock = hub.lock_for(&agent.id).await;
                         let _held = lock.lock().await;
                         if let Err(error) = hub.settle_turn(&agent, turn.clone(), harness).await {
-                            hub.report_turn_failure(&agent, Some(&turn), None, TurnOrigin::Unattributed, &error).await;
+                            hub.report_turn_failure(&agent, Some(&turn), None, &[], TurnOrigin::Unattributed, &error).await;
                             tracing::error!(agent = agent.id, %error, "recovered turn failed");
                         }
                     });
@@ -2082,6 +2082,7 @@ impl Hub {
         origin: TurnOrigin,
     ) -> Result<()> {
         let mut live = None;
+        let asked = reply_context.clone().into_iter().collect::<Vec<_>>();
         let stop_key=format!("quiet-stop:{}",agent.id);
         let stop_epoch=self.store.get(&stop_key);
         let result = self.start_turn(agent, inputs, signal, target.clone(), reply_context, receipt, origin, &mut live).await;
@@ -2091,12 +2092,22 @@ impl Hub {
                     if before!=after {return result;}
                 }
             }
-            self.report_turn_failure(agent, live.as_deref(), target.as_ref(), origin, error).await;
+            self.report_turn_failure(agent, live.as_deref(), target.as_ref(), &asked, origin, error).await;
         }
         result
     }
 
-    async fn report_turn_failure(self: &Arc<Self>, agent: &Agent, turn: Option<&Live>, target: Option<&Target>, origin: TurnOrigin, error: &anyhow::Error) {
+    /// Say something at the destination with the asker's messages quoted above it, and link those messages to it.
+    async fn say_asked(&self, agent_id: &str, target: &Target, asked: &[String], text: &str) {
+        let slack = target.source == crate::source::slack::SOURCE;
+        let permalink = self.say(target, &if slack { reply_with_context(asked, text) } else { text.to_string() }).await;
+        if permalink.is_empty() || !slack { return; }
+        for asked in asked {
+            if let Ok(Some(entry)) = self.store.message_entry(agent_id, EntryKind::You, asked) { self.link_entry(entry, &permalink); }
+        }
+    }
+
+    async fn report_turn_failure(self: &Arc<Self>, agent: &Agent, turn: Option<&Live>, target: Option<&Target>, asked: &[String], origin: TurnOrigin, error: &anyhow::Error) {
         if turn.is_some_and(|turn| turn.stopped.load(Ordering::SeqCst)) { return; }
         if turn.is_none() {let _=self.store.set_agent_status(&agent.id,AgentStatus::Stalled,now());}
         let _ = self.store.stall_agent(&agent.id, "turn failed", now());
@@ -2122,7 +2133,10 @@ impl Hub {
         if !delivered {
             if matches!(origin, TurnOrigin::User | TurnOrigin::Unattributed) {
                 let target = turn.and_then(|turn| turn.target.clone()).or_else(|| target.cloned());
-                if let Some(target) = target { self.say(&target, ERROR_REPLY).await; }
+                if let Some(target) = target {
+                    let asked = turn.map(|turn| turn.reply_context.lock().unwrap().clone()).unwrap_or_else(|| asked.to_vec());
+                    self.say_asked(&agent.id, &target, &asked, ERROR_REPLY).await;
+                }
             }
         }
         self.emit(Event::Sync);
@@ -2559,6 +2573,10 @@ impl Hub {
                     }
                 }
             }
+        } else if let Some(target) = target.as_ref().filter(|_| !delivered && answer.is_empty()) {
+            // A question that ends without an answer still has to show up where it was asked.
+            let asked = turn.reply_context.lock().unwrap().clone();
+            if !asked.is_empty() { self.say_asked(&agent.id, target, &asked, "The agent finished without a reply.").await; }
         }
         if !answer.is_empty() {
             turn.final_delivered.store(true,Ordering::SeqCst);
