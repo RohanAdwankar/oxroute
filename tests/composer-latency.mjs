@@ -44,13 +44,15 @@ try{
  await page.locator('[data-entry="181"] strong').getByText('live',{exact:true}).waitFor();
  assert.equal(await composer.inputValue(),typed,'Live transcript updates preserve the draft');
  const diffs=page.locator('pre[data-diff]');
- const count=await diffs.count();
- for(let at=0;at<count;at++)assert.ok((await diffs.nth(at).textContent()).includes('previous setting'),'All source remains readable before styling');
- for(const at of [count-1,0]) {
-  const diff=diffs.nth(at);
-  await diff.evaluate(node=>node.closest('[data-focus-review]').scrollIntoView({block:'center'}));
-  await diff.scrollIntoViewIfNeeded();
-  await page.waitForFunction(at=>document.querySelectorAll('pre[data-diff]')[at].getAttribute('aria-busy')==='false',at);
+ const mounted=await diffs.count();
+ assert.ok(mounted<20,`Reviews far from the viewport keep their diffs out of the page: ${mounted} of 20 mounted`);
+ for(const review of ['review-0','review-19']) {
+  const embedded=page.locator(`[data-focus-review="${review}"]`).first();
+  await embedded.scrollIntoViewIfNeeded();
+  const diff=embedded.locator('pre[data-diff]').first();
+  await diff.waitFor();
+  assert.ok((await diff.textContent()).includes('previous setting'),'A review scrolled into view shows its source');
+  await page.waitForFunction(node=>node.getAttribute('aria-busy')==='false',await diff.elementHandle());
  }
  assert.ok(await page.locator('[data-diff-change]').count(),'Background formatting preserves changed-word emphasis');
  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT});
