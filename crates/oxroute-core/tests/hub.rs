@@ -691,6 +691,28 @@ async fn background_failures_remain_local_and_empty_completions_stay_quiet() {
 }
 
 #[tokio::test]
+async fn gmail_is_closed_to_agents_until_the_user_opens_a_window() {
+    let w = world(Mode::Ask, false).await;
+    let agent = w.hub.create_agent(None).unwrap();
+    assert!(!w.hub.gmail_allowed(&agent.id));
+    let first = w.hub.request_gmail_access(&agent.id, "Summarize one thread").await.unwrap();
+    let again = w.hub.request_gmail_access(&agent.id, "Summarize another thread").await.unwrap();
+    assert_eq!(first.id, again.id, "one pending request per agent");
+    assert!(!w.hub.gmail_allowed(&agent.id), "asking opens nothing");
+    w.hub.decide_gmail_access(&first.id, false).await.unwrap();
+    assert!(!w.hub.gmail_allowed(&agent.id) && w.hub.gmail_access().unwrap().requests.is_empty());
+    let second = w.hub.request_gmail_access(&agent.id, "Summarize one thread").await.unwrap();
+    w.hub.decide_gmail_access(&second.id, true).await.unwrap();
+    assert!(w.hub.gmail_allowed(&agent.id));
+    let until = w.hub.gmail_access().unwrap().grants[&agent.id];
+    assert!((until - now() - 7200.).abs() < 60., "the window is two hours");
+    let other = w.hub.create_agent(None).unwrap();
+    assert!(!w.hub.gmail_allowed(&other.id), "a grant belongs to one agent");
+    w.hub.revoke_gmail_access(&agent.id).unwrap();
+    assert!(!w.hub.gmail_allowed(&agent.id));
+}
+
+#[tokio::test]
 async fn a_background_focus_turn_that_finishes_silently_shows_nothing_whatever_the_runtime_adds() {
     for (silent, text) in [(true, "Nothing changed for Focus."), (true, "No relevant event; staying quiet."), (false, "A real update the user should see.")] {
         let w = world(Mode::Ask, true).await;
