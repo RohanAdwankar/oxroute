@@ -46,8 +46,13 @@ try {
     }
     assert.fail('Reviews and image bytes must finish downloading before they are opened');
   };
-  await cached(ids.map(id => endpoint(agent.id, id)));
-  await cached([endpoint(agent.id, ids[0]) + '?full=true', endpoint(agent.id, ids[0]) + '/image?path=picture.svg&side=after']);
+  await cached([endpoint(agent.id, ids.at(-1))]);
+  await page.waitForTimeout(500);
+  assert.deepEqual([...new Set(requests)], [endpoint(agent.id, ids.at(-1))], 'Only the open conversation latest review is fetched at startup');
+  await page.getByRole('button', { name: 'Review Prepared 0', exact: true }).click();
+  await page.locator('[data-diff-line]').filter({ hasText: '+cached value' }).waitFor();
+  await page.getByRole('img', { name: 'After picture.svg', exact: true }).waitFor();
+  await cached([endpoint(agent.id, ids[0]), endpoint(agent.id, ids[0]) + '/image?path=picture.svg&side=after']);
   await page.evaluate(entry => window.fixtureEvents.onmessage({ data: JSON.stringify({ type: 'timeline', entry }) }), { id: 100, agentId: hidden.id, kind: 'review', detail: liveId, text: 'New unseen review', at: 100 });
   await cached([endpoint(hidden.id, liveId)]);
   assert.ok(requests.includes(endpoint(hidden.id, liveId)), 'Review creation warms an unopened conversation');
@@ -65,5 +70,5 @@ try {
   await page.waitForTimeout(100);
   assert.equal(await page.locator('[data-diff-line]').filter({ hasText: '+cached value' }).count(), 1, 'Failed background status refresh retains cached content');
   if (process.env.SCREENSHOT) await page.screenshot({ path: process.env.SCREENSHOT });
-  console.log(`Twelve reviews, full comparisons, images and unseen live reviews persist locally; offline reopen ${Math.round(elapsed)} ms.`);
+  console.log(`Only the open conversation latest review loads at startup; opened reviews, their images and unseen live reviews persist locally; offline reopen ${Math.round(elapsed)} ms.`);
 } finally { await browser.close(); }

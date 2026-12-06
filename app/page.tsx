@@ -622,7 +622,6 @@ export default function Home() {
       (next) => {
         if (!live) return;
         paneLinks.current = next.paneLinks ?? {};
-        for (const [agent, ids] of Object.entries(next.reviews ?? {})) for (const id of ids) preloadReview(reviewEndpoint(agent, id));
         for (const agent of [...next.agents, ...next.archived]) creatingAgents.current.delete(agent.id);
         const reconciled = pendingSnapshot([...updates.values()].reduce(streamedSnapshot, next));
         setSnapshot(current => reconciled.taskNotesDeferred ? {...reconciled, taskNotes: current.taskNotes} : reconciled);
