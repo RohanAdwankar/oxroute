@@ -41,3 +41,5 @@ Acknowledging an accepted event must retain delivery bounds even when newer pend
 Automatic protocol traffic and human actions need distinct delivery and recovery identities even when they share an endpoint. Background success cannot resolve uncertainty about a different accepted action; retain visibility of non-request failures when centralizing network errors.
 
 Coalescing must preserve cancellation generations: fresh activity after an explicitly accepted resumption cannot be absorbed by a canceled pending event. Preserve stop protection without discarding newly authorized activity.
+
+Source collection must preserve durable nonterminal reviews of unchanged messages, including observations saved before the first collector import. Reconciliation may update provider metadata without fabricating a reply, dismissal or renewed obligation. Validate first import, unrelated thread refresh, restart and changed-request admission independently of terminal evidence requirements.
