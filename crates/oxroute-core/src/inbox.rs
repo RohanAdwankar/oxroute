@@ -154,14 +154,20 @@ impl Reader {
                 .await
                 .map_err(|_| anyhow::anyhow!("connector request failed"))?;
             let status = response.status();
+            let mut retry = None;
             if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                let retry = response
-                    .headers()
-                    .get("retry-after")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(60);
-                tokio::time::sleep(Duration::from_secs(retry)).await;
+                retry = Some(response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(60));
+            } else if self.google && status == reqwest::StatusCode::FORBIDDEN {
+                // Google reports exhausted per-minute quota as a 403 with a quota status.
+                let body: Value = response.json().await.unwrap_or_default();
+                let limited = body["error"]["status"] == "RESOURCE_EXHAUSTED"
+                    || body["error"]["errors"].as_array().into_iter().flatten().any(|e| matches!(e["reason"].as_str(), Some("rateLimitExceeded" | "userRateLimitExceeded")));
+                ensure!(limited, HttpError(status));
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                continue;
+            }
+            if let Some(seconds) = retry {
+                tokio::time::sleep(Duration::from_secs(seconds)).await;
                 continue;
             }
             if !status.is_success() {
