@@ -130,6 +130,8 @@ struct Live {
     quiet: bool,
     automatic_check: AtomicBool,
     final_answer: AtomicBool,
+    /// Focus ended a background turn with nothing to say, so whatever the runtime makes it add is not shown.
+    silent: AtomicBool,
     final_delivered: AtomicBool,
     origin: Mutex<TurnOrigin>,
 }
@@ -157,6 +159,7 @@ impl Live {
             quiet,
             automatic_check: AtomicBool::new(false),
             final_answer: AtomicBool::new(false),
+            silent: AtomicBool::new(false),
             final_delivered: AtomicBool::new(false),
             origin: Mutex::new(TurnOrigin::Unattributed),
         }
@@ -874,7 +877,7 @@ impl Hub {
                 // the turn ends, so recording it here too would double it.
                 if !final_answer {
                     let live = self.live.lock().await;
-                    if let Some(turn) = live.get(&agent_id) {
+                    if let Some(turn) = live.get(&agent_id).filter(|turn| !turn.silent.load(Ordering::SeqCst)) {
                         let kind = if turn.automatic_check.load(Ordering::SeqCst) { EntryKind::Commentary } else { EntryKind::Said };
                         self.record(&agent_id, kind, &text, "", "");
                         if kind == EntryKind::Said { turn.narrated.lock().unwrap().insert(text); }
@@ -2516,6 +2519,7 @@ impl Hub {
             let status = turn.status();
             let answer = turn.answer.lock().unwrap().clone();
             match (status.as_str(), answer) {
+                ("completed", _) if turn.silent.load(Ordering::SeqCst) => Ok(Some(String::new())),
                 ("completed", _) if turn.automatic_check.load(Ordering::SeqCst) && !turn.final_answer.load(Ordering::SeqCst) => Ok(Some(String::new())),
                 ("completed", text) => Ok(Some(text.unwrap_or_default())),
                 (other, _) => Err(anyhow::anyhow!("the turn ended with {other}")),

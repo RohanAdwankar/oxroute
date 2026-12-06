@@ -691,6 +691,41 @@ async fn background_failures_remain_local_and_empty_completions_stay_quiet() {
 }
 
 #[tokio::test]
+async fn a_background_focus_turn_that_finishes_silently_shows_nothing_whatever_the_runtime_adds() {
+    for (silent, text) in [(true, "Nothing changed for Focus."), (true, "No relevant event; staying quiet."), (false, "A real update the user should see.")] {
+        let w = world(Mode::Ask, true).await;
+        w.hub.set_next_action_suggestions(false).unwrap();
+        let focus = w.hub.ensure_focus_agent().await.unwrap();
+        let hub = w.hub.clone();
+        let id = focus.id.clone();
+        let wake = tokio::spawn(async move { hub.wake_once(&id, "silent-receipt", "A background event arrived", "").await });
+        assert!(settle(|| w.starts_for(&focus.id).len() == 1).await);
+        if silent {
+            w.hub.call_agent_tool(&focus.id, "finish_silently", serde_json::json!({})).await.unwrap();
+        }
+        terminal(&w, &focus.id, "completed", Some(text)).await;
+        wake.await.unwrap().unwrap();
+        let shown = w.hub.store.timeline(&focus.id, 100).unwrap().iter()
+            .filter(|entry| matches!(entry.kind, EntryKind::Said | EntryKind::Commentary) && entry.text == text).count();
+        assert_eq!(shown, usize::from(!silent), "silent={silent}: {text}");
+        assert!(w.posts.lock().unwrap().replies.iter().all(|(_, posted)| !posted.contains(text)), "silent={silent}: nothing is mirrored for a silent turn");
+    }
+}
+
+#[tokio::test]
+async fn finishing_silently_is_refused_while_a_user_is_waiting_for_a_reply() {
+    let w = world(Mode::Ask, true).await;
+    w.hub.set_next_action_suggestions(false).unwrap();
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    w.hub.say_to(&focus.id, "Are you there?").await.unwrap();
+    assert!(settle(|| w.starts_for(&focus.id).len() == 1).await);
+    assert!(w.hub.call_agent_tool(&focus.id, "finish_silently", serde_json::json!({})).await.is_err());
+    terminal(&w, &focus.id, "completed", Some("Yes.")).await;
+    let others = w.hub.create_agent(None).unwrap();
+    assert!(w.hub.call_agent_tool(&others.id, "finish_silently", serde_json::json!({})).await.is_err(), "only Focus may end a turn silently");
+}
+
+#[tokio::test]
 async fn a_published_result_survives_a_later_runtime_error() {
     for kind in ["progress","completion"] {
     let w=world(Mode::Ask,true).await;w.hub.set_next_action_suggestions(false).unwrap();
