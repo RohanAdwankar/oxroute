@@ -286,10 +286,18 @@ export function AgentPanel({
   const [talking, setTalking] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const spoken = useRef(0);
+  const shown = useRef("");
+  const showHeard = (heard: string) => {
+    const text = withoutFillers(heard), old = shown.current;
+    shown.current = text;
+    setDraft(current => [old && current.endsWith(old) ? current.slice(0, -old.length).trimEnd() : current, text].filter(Boolean).join(" "));
+  };
   const voice = useDictation(heard => {
     const text = withoutFillers(heard);
-    if (text) talking ? sayImmediately(text, [], working) : setDraft(current => [current, text].filter(Boolean).join(" "));
-  }, speaking);
+    showHeard(talking ? "" : heard);
+    shown.current = "";
+    if (text && talking) sayImmediately(text, [], working);
+  }, speaking, showHeard);
   const talk = (on: boolean) => {
     spoken.current = view.timeline.findLast(entry => entry.kind === "said")?.id ?? 0;
     if (!on) { speechSynthesis.cancel(); setSpeaking(false); }
