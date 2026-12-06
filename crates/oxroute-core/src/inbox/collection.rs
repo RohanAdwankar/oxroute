@@ -562,6 +562,51 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires read-only Slack token, explicit source channel and private validation directory"]
+    async fn reviewed_observation_survives_live_source_refresh() -> Result<()> {
+        let token = PathBuf::from(std::env::var("OXROUTE_VALIDATION_SLACK_TOKEN")?);
+        let root = PathBuf::from(std::env::var("OXROUTE_VALIDATION_INBOX_ROOT")?);
+        let observation: crate::store::FocusInboxItem = serde_json::from_slice(
+            &std::fs::read(std::env::var("OXROUTE_VALIDATION_INBOX_OBSERVATION")?)?,
+        )?;
+        ensure!(observation.source == "slack" && observation.state == "observed", "provide a reviewed, nonterminal Slack observation");
+        let (channel, ts) = observation.item_id.split_once(':').context("invalid source identity")?;
+        let reader = Reader::new("https://slack.com/api/", token)?;
+        let profile = reader.get("auth.test", &[]).await?;
+        let conversation = format!("{}:{}:{channel}", profile["team_id"].as_str().context("missing team")?, profile["user_id"].as_str().context("missing account")?);
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("state.sqlite3");
+        let mut config = crate::Config::load()?;
+        config.inbox = Config {slack_arrivals_since: Some(1.0), ..Default::default()};
+        config.min_free_bytes = 0;
+        for cycle in 0..2 {
+            let hub = Hub::new(config.clone(), crate::Store::open(&path)?);
+            hub.store.set(&format!("inbox-dm:{}:{channel}", profile["team_id"].as_str().unwrap()), "true")?;
+            if cycle == 0 {
+                hub.store.update_focus_inbox(&crate::store::FocusInboxUpdate {items: vec![observation.clone()], ..Default::default()}, now())?;
+            }
+            let mut cursor = String::new();
+            let mut seen = HashSet::new();
+            let mut collected = 0;
+            loop {
+                let page = reader.get("conversations.replies", &[("channel", channel), ("ts", ts), ("limit", "100"), ("cursor", &cursor)]).await?;
+                for message in page["messages"].as_array().context("missing messages")? {
+                    if message["ts"] == ts {collected += 1;}
+                    slack_message(&hub, message, &conversation, "Source conversation", channel).await?;
+                }
+                cursor = continuation(&page)?;
+                if cursor.is_empty() {break;}
+                ensure!(seen.insert(cursor.clone()), "repeated source cursor");
+            }
+            ensure!(collected == 1, "exact source was not refreshed");
+            let current = hub.store.focus_inbox(Some("slack"), Some(&observation.item_id))?.items.remove(0);
+            ensure!(current == observation, "source refresh changed reviewed observation: state={}", current.state);
+            println!("cycle={cycle} exact_source_refreshed=true observation_preserved=true terminal_evidence_unchanged=true");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     #[ignore = "requires explicitly provided read-only Slack token and private validation directory"]
     async fn read_only_live_collection() -> Result<()> {
         let token = PathBuf::from(std::env::var("OXROUTE_VALIDATION_SLACK_TOKEN")?);

@@ -77,7 +77,7 @@ impl Store {
                 if !same {item.resolution_entries.clear();}
                 if dismissed&&content_same {if let Some(entry)=item.dismissed_by {if !item.resolution_entries.contains(&entry) {item.resolution_entries.push(entry);}item.dismissed_by=None;}}
                 if !dismissed {item.dismissed_by=None;}
-                item.state=if dismissed {"no_response_needed".into()}else if reviewed_reply {item.state}else if replied {"resolved".into()}else if same&&matches!(item.state.as_str(),"drafted"|"investigating") {item.state}else{"response_needed".into()};
+                item.state=if dismissed {"no_response_needed".into()}else if reviewed_reply {item.state}else if replied {"resolved".into()}else if same&&matches!(item.state.as_str(),"observed"|"drafted"|"investigating") {item.state}else{"response_needed".into()};
                 if item.summary.is_empty()||!same {item.summary=format!("Incoming direct message: {}",text.chars().take(500).collect::<String>());}
                 let data=serde_json::to_string(&item)?;
                 if previous.as_ref()!=Some(&item) {tx.execute("INSERT INTO focus_inbox(source,item_id,data,updated_at) VALUES('slack',?1,?2,?3) ON CONFLICT(source,item_id) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at",params![id,data,checked])?;}
@@ -98,6 +98,49 @@ impl Store {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reviewed_observations_survive_unrelated_thread_refreshes() -> Result<()> {
+        let root = std::env::temp_dir().join(crate::model::new_id("reviewed-inbox"));
+        std::fs::create_dir_all(&root)?;
+        let path = root.join("state.sqlite3");
+        let conversation = "workspace:owner:direct";
+        let message = json!({"ts":"100", "user":"participant", "text":"Context for the discussion"});
+        let store = Store::open(&path)?;
+        store.observe_slack_dm(conversation, &message, 110.0)?;
+        let mut reviewed = store.focus_inbox(None, None)?.items.remove(0);
+        reviewed.state = "observed".into();
+        reviewed.summary = "Reviewed context; no required response established".into();
+        store.update_focus_inbox(&FocusInboxUpdate {items: vec![reviewed.clone()], ..Default::default()}, 111.0)?;
+        drop(store);
+        let store = Store::open(&path)?;
+        store.observe_slack_dm(conversation, &message, 112.0)?;
+        assert_eq!(store.focus_inbox(None, None)?.items, vec![reviewed.clone()]);
+        // A source reply in another thread refreshes all incoming DM observations.
+        store.observe_slack_dm(conversation, &json!({"ts":"120", "thread_ts":"90", "user":"owner", "text":"Thread response"}), 121.0)?;
+        assert_eq!(store.focus_inbox(None, None)?.items, vec![reviewed.clone()], "Unchanged reviewed context must retain its nonterminal disposition");
+        let mut metadata_edit = message.clone();
+        metadata_edit["edited"] = json!({"ts":"125"});
+        store.observe_slack_dm(conversation, &metadata_edit, 126.0)?;
+        reviewed.revision = "125".into();
+        assert_eq!(store.focus_inbox(None, None)?.items, vec![reviewed.clone()], "Unchanged content retains review across metadata revisions");
+        let mut changed = message.clone();
+        changed["edited"] = json!({"ts":"130"});
+        changed["text"] = json!("A revised request");
+        store.observe_slack_dm(conversation, &changed, 131.0)?;
+        let reopened = store.focus_inbox(None, None)?.items.remove(0);
+        assert_eq!(reopened.revision, "130");
+        assert_eq!(reopened.state, "response_needed");
+        assert!(reopened.resolution_entries.is_empty());
+        assert!(reopened.dismissed_by.is_none());
+        assert_ne!(reopened.summary, reviewed.summary);
+        let mut unsupported = reopened;
+        unsupported.state = "no_response_needed".into();
+        assert!(store.update_focus_inbox(&FocusInboxUpdate {items: vec![unsupported], ..Default::default()}, 132.0).is_err(), "Observation preservation cannot manufacture terminal resolution evidence");
+        drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn obligations_require_source_replies_and_reopen_on_edits() -> Result<()> {
