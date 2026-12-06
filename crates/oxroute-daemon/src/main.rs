@@ -257,6 +257,9 @@ async fn serve() -> Result<()> {
         .route("/api/focus/task-priorities", get(task_priorities).put(prioritize_tasks))
         .route("/api/agent-tools/{id}", post(agent_tools::call))
         .route("/api/focus/inbox", get(focus_inbox).put(update_focus_inbox))
+        .route("/api/gmail-access", get(gmail_access))
+        .route("/api/gmail-access/{id}/decision", post(decide_gmail_access))
+        .route("/api/gmail-access/revoke", post(revoke_gmail_access))
         .route("/api/intake/policies",get(intake_policies).put(set_intake_policy))
         .route("/api/intake/{id}",get(intake_item))
         .route("/api/intake/{id}/action",post(inbox_action))
@@ -347,7 +350,7 @@ fn agent_api() -> (Router<Arc<Hub>>, serde_json::Value) {
         .routes(routes!(tasks, create_task)).routes(routes!(update_task, delete_task))
         .routes(routes!(task_notes)).routes(routes!(add_task_note))
         .routes(routes!(tags, change_tags)).routes(routes!(workstream, set_workstream)).routes(routes!(boards, create_board))
-        .routes(routes!(arrange, update_board, delete_board)).routes(routes!(create_review)).routes(routes!(get_review))
+        .routes(routes!(request_gmail_access)).routes(routes!(arrange, update_board, delete_board)).routes(routes!(create_review)).routes(routes!(get_review))
         .split_for_parts();
     let schema = serde_json::to_value(schema).expect("OpenAPI is serializable");
     let served = schema.clone();
@@ -411,7 +414,9 @@ async fn client_failures(State(hub): Hubs) -> Result<Json<Vec<serde_json::Value>
 #[utoipa::path(get, path = "/api/state", operation_id = "state.show", responses((status = 200, body = serde_json::Value)))]
 async fn state(State(hub): Hubs, headers: HeaderMap) -> Result<Json<oxroute_core::Snapshot>, Failed> {
     let notes = headers.get("x-oxroute-task-notes").is_none_or(|value| value != "deferred");
-    Ok(Json(hub.snapshot_with_notes(INBOX_LIMIT, notes)?))
+    let mut snapshot = hub.snapshot_with_notes(INBOX_LIMIT, notes)?;
+    if gmail_hidden(&hub, &headers) { snapshot.inbox.retain(|item| item.signal.source != oxroute_core::inbox::GMAIL); }
+    Ok(Json(snapshot))
 }
 
 #[derive(Deserialize)]
@@ -676,7 +681,8 @@ struct RouteBody {
 #[derive(Default,Deserialize)]
 #[serde(rename_all="camelCase")]
 struct InboxHistoryQuery {before:Option<String>}
-async fn inbox_thread_history(State(hub):Hubs,Path(id):Path<String>,Query(query):Query<InboxHistoryQuery>)->Result<Json<oxroute_core::store::InboxHistory>,Failed> {
+async fn inbox_thread_history(State(hub):Hubs,headers:HeaderMap,Path(id):Path<String>,Query(query):Query<InboxHistoryQuery>)->Result<Json<oxroute_core::store::InboxHistory>,Failed> {
+    if gmail_hidden(&hub,&headers) && hub.store.inbox_item(&id)?.is_some_and(|item|item.signal.source==oxroute_core::inbox::GMAIL) {return Err(gmail_off().into())}
     Ok(Json(hub.store.inbox_thread_history(&id,query.before.as_deref())?))
 }
 
@@ -714,8 +720,15 @@ async fn focus_message(State(hub):Hubs,Json(body):Json<FocusMessageBody>)->Resul
     Ok(Json(json!({"queued":matches!(delivery["state"].as_str(),Some("queued"|"unconfirmed")),"delivery":delivery})))
 }
 
-async fn intake_item(State(hub):Hubs,Path(id):Path<String>)->Result<Json<oxroute_core::model::InboxItem>,Failed> {
-    Ok(Json(hub.store.inbox_item(&id)?.context("no such intake item")?))
+/// An agent that names itself sees Gmail only while it holds a grant. Callers that name nobody are the user's own interface.
+fn gmail_hidden(hub:&Hub,headers:&HeaderMap)->bool {
+    headers.get("x-oxroute-agent").and_then(|value|value.to_str().ok()).is_some_and(|agent|!hub.gmail_allowed(agent))
+}
+fn gmail_off()->anyhow::Error {anyhow::anyhow!("Gmail access is off for this agent; ask with oxroute-agent gmail request --reason TEXT and wait for approval")}
+async fn intake_item(State(hub):Hubs,headers:HeaderMap,Path(id):Path<String>)->Result<Json<oxroute_core::model::InboxItem>,Failed> {
+    let item=hub.store.inbox_item(&id)?.context("no such intake item")?;
+    if item.signal.source==oxroute_core::inbox::GMAIL && gmail_hidden(&hub,&headers) {return Err(gmail_off().into())}
+    Ok(Json(item))
 }
 async fn intake_policies(State(hub):Hubs)->Result<Json<serde_json::Value>,Failed> {
     Ok(Json(json!({"policies":hub.store.intake_policies()?,"connectors":oxroute_core::inbox::statuses(&hub),"defaultMode":"standard","standardIntervalSeconds":1200})))
@@ -724,11 +737,34 @@ async fn set_intake_policy(State(hub):Hubs,Json(body):Json<oxroute_core::hub::In
     hub.set_intake_policy(body).await?;Ok(Json(json!({"saved":true})))
 }
 
+async fn gmail_access(State(hub):Hubs)->Result<Json<oxroute_core::hub::GmailAccess>,Failed> {Ok(Json(hub.gmail_access()?))}
+#[derive(Deserialize,utoipa::ToSchema)]
+#[serde(rename_all="camelCase")]
+struct GmailRequestBody { agent_id:String, #[serde(default)] reason:String }
+/// Agents ask here; only the user's decision endpoint opens a window.
+#[utoipa::path(post, path = "/api/gmail-access/requests", operation_id = "gmail.request", request_body = GmailRequestBody, responses((status = 200, body = serde_json::Value)))]
+async fn request_gmail_access(State(hub):Hubs,Json(body):Json<GmailRequestBody>)->Result<Json<oxroute_core::hub::GmailRequest>,Failed> {
+    Ok(Json(hub.request_gmail_access(&body.agent_id,&body.reason).await?))
+}
+#[derive(Deserialize)]
+struct GmailDecisionBody { approve:bool }
+async fn decide_gmail_access(State(hub):Hubs,Path(id):Path<String>,Json(body):Json<GmailDecisionBody>)->Result<Json<serde_json::Value>,Failed> {
+    hub.decide_gmail_access(&id,body.approve).await?;Ok(Json(json!({"saved":true})))
+}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct GmailRevokeBody { agent_id:String }
+async fn revoke_gmail_access(State(hub):Hubs,Json(body):Json<GmailRevokeBody>)->Result<Json<serde_json::Value>,Failed> {
+    hub.revoke_gmail_access(&body.agent_id)?;Ok(Json(json!({"saved":true})))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
 struct FocusInboxQuery { source: Option<String>, item_id: Option<String>, #[serde(default)] offset:usize }
-async fn focus_inbox(State(hub):Hubs, axum::extract::Query(query):axum::extract::Query<FocusInboxQuery>) -> Result<Json<oxroute_core::store::FocusInboxSnapshot>,Failed> {
-    Ok(Json(hub.store.focus_inbox_page(query.source.as_deref(),query.item_id.as_deref(),query.offset)?))
+async fn focus_inbox(State(hub):Hubs, headers:HeaderMap, axum::extract::Query(query):axum::extract::Query<FocusInboxQuery>) -> Result<Json<oxroute_core::store::FocusInboxSnapshot>,Failed> {
+    let mut page=hub.store.focus_inbox_page(query.source.as_deref(),query.item_id.as_deref(),query.offset)?;
+    if gmail_hidden(&hub,&headers) {page.items.retain(|item|item.source!="gmail");}
+    Ok(Json(page))
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]

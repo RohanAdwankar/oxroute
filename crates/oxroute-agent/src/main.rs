@@ -164,6 +164,7 @@ async fn main() -> Result<()> {
     if operation.method != "get" { anyhow::ensure!(actor.is_some(), "Mutations require --agent or OXROUTE_AGENT_ID"); }
     let url = endpoint(&server, operation, arguments, actor.as_deref())?;
     let mut request = client.request(Method::from_bytes(operation.method.to_ascii_uppercase().as_bytes())?, url);
+    if let Some(actor) = &actor { request = request.header("x-oxroute-agent", actor); }
     if operation.definition.get("requestBody").is_some() {
         let mut body = body(&schema, operation, arguments, actor.as_deref())?;
         // Task updates preserve omitted fields; route lookup comes from OpenAPI too.

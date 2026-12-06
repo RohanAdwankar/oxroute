@@ -46,6 +46,8 @@ use crate::tags::{self, Arranged, Board};
 
 mod focus;
 mod fork_merges;
+mod gmail_access;
+pub use gmail_access::{GmailAccess, GmailRequest};
 use fork_merges::Admission;
 mod intake;
 pub use intake::IntakePolicyChoice;
@@ -244,6 +246,7 @@ pub struct Hub {
     harnesses: HashMap<Backend, Arc<dyn Harness>>,
     sources: HashMap<String, Arc<dyn Source>>,
     mirror_lock: AsyncMutex<()>,
+    gmail_lock: Mutex<()>,
     events: broadcast::Sender<Event>,
     /// Session handle -> agent id. The harnesses speak in their own ids.
     sessions: AsyncMutex<HashMap<String, String>>,
@@ -363,6 +366,7 @@ impl Hub {
             store: Arc::new(store),
             sources: HashMap::new(),
             mirror_lock: AsyncMutex::new(()),
+            gmail_lock: Mutex::new(()),
             events: broadcast::channel(4096).0,
             sessions: AsyncMutex::new(HashMap::new()),
             live: AsyncMutex::new(HashMap::new()),

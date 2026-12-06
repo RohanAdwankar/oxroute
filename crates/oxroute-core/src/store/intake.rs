@@ -84,11 +84,11 @@ impl Store {
         }
         Ok(())
     }
-    pub fn intake_context(&self)->Result<serde_json::Value> {
+    pub fn intake_context(&self,gmail:bool)->Result<serde_json::Value> {
         let (pending,total)=self.read(|c|{
-            let total:usize=c.query_row("SELECT count(*) FROM signals WHERE source IN ('slack-inbox','outlook-inbox','gmail-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id)",[],|r|r.get(0))?;
-            let mut query=c.prepare("SELECT * FROM signals WHERE source IN ('slack-inbox','outlook-inbox','gmail-inbox') AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id) ORDER BY at DESC,rowid DESC LIMIT 50")?;
-            let items=query.query_map([],read_item)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let total:usize=c.query_row("SELECT count(*) FROM signals WHERE (source IN ('slack-inbox','outlook-inbox') OR (?1 AND source='gmail-inbox')) AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id)",[gmail],|r|r.get(0))?;
+            let mut query=c.prepare("SELECT * FROM signals WHERE (source IN ('slack-inbox','outlook-inbox') OR (?1 AND source='gmail-inbox')) AND state='waiting' AND EXISTS(SELECT 1 FROM inbox_attention v WHERE v.id=signals.id AND v.state IN ('response_needed','unreviewed')) AND EXISTS(SELECT 1 FROM inbox_arrivals a WHERE a.signal_id=signals.id) ORDER BY at DESC,rowid DESC LIMIT 50")?;
+            let items=query.query_map([gmail],read_item)?.collect::<rusqlite::Result<Vec<_>>>()?;
             Ok((items,total))
         })?;
         let pending=pending.into_iter().map(|item|serde_json::json!({"signalId":item.signal.id,"source":item.signal.source,"conversation":item.signal.conversation,"sender":item.signal.author,"label":item.signal.label,"at":item.signal.at,"excerpt":item.signal.text.chars().take(1000).collect::<String>(),"contextUrl":format!("/api/intake/{}",item.signal.id)})).collect::<Vec<_>>();
@@ -171,7 +171,7 @@ mod tests {
             assert!(store.inbox_item(&selected.id)?.unwrap().display.unwrap().text.contains(&newer.text),"Excluded messages remain readable source context");
             assert_eq!(store.read(|c|Ok(c.query_row("SELECT status FROM tasks WHERE id='retained-task'",[],|r|r.get::<_,String>(0))?))?,"waiting_for_human");
             assert_eq!(store.get("review:retained-review")?.unwrap(),r#"{"status":"pending"}"#);
-            assert_eq!(store.intake_context()?["pendingCount"],3);
+            assert_eq!(store.intake_context(true)?["pendingCount"],3);
             drop(store);std::fs::remove_dir_all(root)?;
         }Ok(())
     }
