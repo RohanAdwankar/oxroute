@@ -4071,6 +4071,20 @@ async fn routing_long_threads_uses_recent_context_and_delivers_the_complete_conv
 }
 
 #[tokio::test]
+async fn focus_answers_in_the_dashboard_conversation_whatever_started_the_turn() {
+    let w = world(Mode::Auto, false).await;
+    w.hub.store.set("dashboard", "slack\u{1f}D1\u{1f}status").unwrap();
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    for (n, text) in ["typed in the web ui", "typed again"].into_iter().enumerate() {
+        w.hub.say_to(&focus.id, text).await.unwrap();
+        assert!(settle(|| w.posts.lock().unwrap().replies.len() == n + 1).await, "reply to {text:?} never reached Slack");
+        let (thread, posted) = w.posts.lock().unwrap().replies[n].clone();
+        assert_eq!(thread, "", "Focus answers at the conversation root");
+        assert!(posted.contains(text) && posted.ends_with("done"), "the reply carries the message it answers: {posted}");
+    }
+}
+
+#[tokio::test]
 async fn focus_identity_and_periodic_wakes_preserve_human_dependencies() {
     let w=world_with_inbox(Mode::Ask,false).await;
     w.hub.set_next_action_suggestions(false).unwrap();

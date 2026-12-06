@@ -3318,7 +3318,11 @@ impl Hub {
     /// Where this agent normally answers, when a message did not come with a
     /// thread of its own.
     async fn home_target(&self, agent_id: &str) -> Option<Target> {
-        if self.focus_agent_id().ok().flatten().as_deref()==Some(agent_id) { return Some(Target::new("you","local",agent_id)); }
+        if self.focus_agent_id().ok().flatten().as_deref()==Some(agent_id) {
+            // Focus answers in the dashboard conversation, so a message typed in the web UI can be picked up from Slack too.
+            return Some(self.dashboard_location().filter(|(source, ..)| self.sources.contains_key(source))
+                .map_or_else(|| Target::new("you","local",agent_id), |(source, conversation, _)| Target::new(source, conversation, "")));
+        }
         self.home_binding(agent_id)
             .map(|b| Target::new(b.source, b.conversation, b.thread_key))
     }

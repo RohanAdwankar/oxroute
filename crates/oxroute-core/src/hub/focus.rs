@@ -368,7 +368,8 @@ impl Hub {
                         anyhow::ensure!(agent.status!=AgentStatus::Working,"recipient still has an active turn");
                         if hub.home_binding(&agent.id).is_none() {hub.store.set(&format!("focus-local-origin:{}",agent.id),"true")?;}
                         let prompt=hub.focus_message_prompt(&message)?;
-                        hub.run_turn(&agent,vec![TurnInput::text(prompt)],None,Some(Target::new("you","local",&agent.id)),None,Some((&receipt,"",hub.focus_agent_id()?.as_deref()==Some(&agent.id))),TurnOrigin::Coordination).await?;
+                        let target=hub.home_target(&agent.id).await.filter(|_|hub.focus_agent_id().ok().flatten().as_deref()==Some(&agent.id)).unwrap_or_else(||Target::new("you","local",&agent.id));
+                        hub.run_turn(&agent,vec![TurnInput::text(prompt)],None,Some(target),None,Some((&receipt,"",hub.focus_agent_id()?.as_deref()==Some(&agent.id))),TurnOrigin::Coordination).await?;
                     }
                     if hub.store.get(&receipt)?.is_some() {hub.store.finish_focus_message(&message.id)?;}
                     Ok(())
