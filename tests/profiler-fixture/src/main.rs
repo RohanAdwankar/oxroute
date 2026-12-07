@@ -266,4 +266,65 @@ mod tests {
         assert_eq!(result, (11, "User".into(), 100., 300., "completed".into()));
         Ok(())
     }
+
+    #[test]
+    fn recorded_turns_cover_request_windows_without_native_logs() -> Result<()> {
+        let store = trace_store()?;
+        store.record_development_trace("focus", &sample_trace(), None, 200.)?;
+        store.with(|c| {
+            c.execute_batch("INSERT INTO development_turns VALUES('first','owner',10,'User',90,145,'completed'),('overlap','owner',10,'Automatic',140,190,'completed'),('open','owner',10,'User',100,NULL,NULL),('unrelated','reviewer',10,'User',100,160,'completed');")?;
+            Ok(())
+        })?;
+        let value = store.reconciled_development_traces(0., 210.)?;
+        let row = &value["requests"][0];
+        let lane = &row["lanes"][0];
+        assert_eq!(lane["runtimeAvailable"], true);
+        assert_eq!(lane["nativeRuntimeAvailable"], false);
+        assert_eq!(lane["durableTurnObservations"], 2);
+        assert_eq!(lane["tools"], serde_json::json!([]));
+        assert_eq!(lane["turns"][0]["start"], 100.);
+        assert_eq!(lane["turns"][1]["end"], 160.);
+        let elapsed: f64 = row["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["end"].as_f64().unwrap() - s["start"].as_f64().unwrap())
+            .sum();
+        assert_eq!(elapsed, 60.);
+        assert!(
+            row["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["category"] == "owner")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forward_coverage_includes_turns_crossing_the_window_start() -> Result<()> {
+        let store = trace_store()?;
+        store.with(|c| {
+            c.execute_batch("ALTER TABLE focus_updates ADD COLUMN qualification TEXT; ALTER TABLE focus_updates ADD COLUMN payload TEXT; ALTER TABLE focus_updates ADD COLUMN superseded_by TEXT; INSERT INTO development_turns VALUES('closed','owner',10,'User',90,130,'completed'),('open','owner',10,'Automatic',80,NULL,NULL),('past','owner',10,'User',50,99,'completed'),('future','owner',10,'User',250,NULL,NULL);")?;
+            Ok(())
+        })?;
+        let value = store.development_profile(100., 200.)?;
+        let observations = value["forwardTelemetry"]["observations"]
+            .as_array()
+            .unwrap();
+        assert_eq!(observations.len(), 2);
+        assert!(
+            observations
+                .iter()
+                .all(|o| o["startedAt"].as_f64().unwrap() < 100.)
+        );
+        assert_eq!(
+            observations
+                .iter()
+                .filter(|o| o["finishedAt"].is_null())
+                .count(),
+            1
+        );
+        Ok(())
+    }
 }
