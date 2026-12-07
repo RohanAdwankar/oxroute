@@ -1,0 +1,11 @@
+[Unit]
+Description=Compatible daemon correction
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=%h/.local/share/oxroute/compatible-daemon.sh
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+UMask=0077
