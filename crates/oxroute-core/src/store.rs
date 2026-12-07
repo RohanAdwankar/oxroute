@@ -29,6 +29,8 @@ mod inbox_display;
 mod inbox_arrivals;
 mod inbox_clear;
 mod presentation;
+mod conditions;
+pub(crate) use conditions::ConditionObservation;
 mod inbox_context;
 pub use inbox_context::InboxContextSubmission;
 mod inbox_review;
@@ -1585,35 +1587,34 @@ impl Store {
 
     #[allow(clippy::too_many_arguments)]
     fn add_entry_full(
-        &self,
-        agent_id: &str,
-        at: f64,
-        kind: EntryKind,
-        text: &str,
-        detail: &str,
-        output: &str,
-        item_id: &str,
-        origin: &str,
+        &self, agent_id: &str, at: f64, kind: EntryKind, text: &str,
+        detail: &str, output: &str, item_id: &str, origin: &str,
     ) -> Result<Entry> {
-        self.with(|c| {
-            c.execute(
-                "INSERT INTO entries (agent_id, at, kind, text, detail, output, item_id, origin)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![agent_id, at, kind.as_str(), text, detail, output, item_id, origin],
-            )?;
-            Ok(Entry {
-                request_id: if matches!(kind, EntryKind::You | EntryKind::Coordination) { item_id.to_string() } else { String::new() },
-                id: c.last_insert_rowid(),
-                agent_id: agent_id.to_string(),
-                at,
-                kind,
-                text: text.to_string(),
-                detail: detail.to_string(),
-                output: output.to_string(),
-                origin: origin.to_string(),
-                slack_url: String::new(),
-                reaction: String::new(),
-            })
+        self.with(|c| Self::insert_entry(c, agent_id, at, kind, text, detail, output, item_id, origin))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_entry(
+        c: &Connection, agent_id: &str, at: f64, kind: EntryKind, text: &str,
+        detail: &str, output: &str, item_id: &str, origin: &str,
+    ) -> Result<Entry> {
+        c.execute(
+            "INSERT INTO entries (agent_id, at, kind, text, detail, output, item_id, origin)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![agent_id, at, kind.as_str(), text, detail, output, item_id, origin],
+        )?;
+        Ok(Entry {
+            request_id: if matches!(kind, EntryKind::You | EntryKind::Coordination) { item_id.to_string() } else { String::new() },
+            id: c.last_insert_rowid(),
+            agent_id: agent_id.to_string(),
+            at,
+            kind,
+            text: text.to_string(),
+            detail: detail.to_string(),
+            output: output.to_string(),
+            origin: origin.to_string(),
+            slack_url: String::new(),
+            reaction: String::new(),
         })
     }
 

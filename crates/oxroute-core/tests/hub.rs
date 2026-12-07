@@ -29,6 +29,7 @@ use tokio::sync::broadcast;
 struct Calls {
     started: Vec<(String, Vec<TurnInput>)>,
     opening: usize,
+    open_faults: std::collections::VecDeque<anyhow::Error>,
     /// When each turn began, so a test can tell serialized from concurrent.
     start_times: Vec<std::time::Instant>,
     interrupted: Vec<String>,
@@ -114,6 +115,7 @@ impl Harness for FakeHarness {
     }
 
     async fn open(&self, spec: &SessionSpec) -> Result<String> {
+        if let Some(error) = self.calls.lock().unwrap().open_faults.pop_front() { return Err(error); }
         anyhow::ensure!(!self.open_error,"runtime session unavailable");
         self.calls.lock().unwrap().opening+=1;
         if !self.open_delay.is_zero() {
@@ -2596,6 +2598,85 @@ async fn an_agent_is_handed_its_own_open_work_when_a_turn_ends() {
     // so asking again would only repeat itself.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(w.calls.lock().unwrap().started.len(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn storage_incidents_coalesce_across_turn_origins_and_recover() {
+    let w = world(Mode::Auto, false).await;
+    w.hub.accept(signal("storage-source", "storage-source", "Prepare retained context")).await.unwrap();
+    assert!(settle(|| w.hub.store.agents(10).unwrap()[0].status == AgentStatus::Complete).await);
+    let agent = w.hub.store.agents(10).unwrap()[0].clone();
+    let filesystem = || anyhow::Error::from(std::fs::write("/dev/full", b"retained output").unwrap_err());
+    let database = || {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection.execute_batch("PRAGMA max_page_count=2; CREATE TABLE data(value BLOB)").unwrap();
+        anyhow::Error::from(connection.execute("INSERT INTO data VALUES(zeroblob(32768))", []).unwrap_err())
+    };
+    let incidents = || w.hub.timeline(&agent.id, usize::MAX).unwrap().into_iter().filter(|entry| serde_json::from_str::<Value>(&entry.output).ok().is_some_and(|value| value["type"] == "condition")).collect::<Vec<_>>();
+    let count = || incidents().first().map(|entry| serde_json::from_str::<Value>(&entry.output).unwrap()["count"].as_u64().unwrap()).unwrap_or(0);
+    w.calls.lock().unwrap().open_faults.push_back(filesystem());
+    w.hub.say_to(&agent.id, "Direct request").await.unwrap();
+    assert!(settle(|| count() == 1).await);
+    let mut task = TaskItem {id:"retained-operation".into(),text:"Finish retained operation".into(),agent_id:agent.id.clone(),status:TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),position:0.0,images:vec![],created_at:now(),updated_at:now()};
+    w.hub.store.save_task(&task).unwrap();
+    w.calls.lock().unwrap().open_faults.push_back(database());
+    w.hub.hand_out_open_work().await;
+    assert!(settle(|| count() == 2).await);
+    task.status = TaskStatus::Done;
+    w.hub.store.save_task(&task).unwrap();
+    w.calls.lock().unwrap().open_faults.push_back(filesystem());
+    assert!(w.hub.wake_once(&agent.id, "storage-event", "Event request", "").await.is_err());
+    assert_eq!(count(), 3);
+    let first = incidents();
+    assert_eq!(first.len(), 1);
+    let value: Value = serde_json::from_str(&first[0].output).unwrap();
+    assert_eq!(value["count"], 3);
+    assert_eq!(value["observations"].as_array().unwrap().len(), 2, "Typed filesystem and database causes share one incident without losing their details");
+    w.calls.lock().unwrap().open_faults.push_back(anyhow::anyhow!("Session permission refused"));
+    w.hub.ask_quietly(&agent.id, "Independent failure", "").await.unwrap();
+    assert!(settle(|| w.hub.timeline(&agent.id, usize::MAX).unwrap().iter().any(|entry| entry.text.contains("Session permission refused"))).await);
+    w.hub.say_to(&agent.id, "Resume processing").await.unwrap();
+    assert!(settle(|| w.hub.store.agent(&agent.id).unwrap().unwrap().status == AgentStatus::Complete).await);
+    assert!(w.hub.timeline(&agent.id, usize::MAX).unwrap().iter().any(|entry| entry.text == "Turn processing resumed: output retained"));
+    w.calls.lock().unwrap().open_faults.push_back(filesystem());
+    w.hub.ask_quietly(&agent.id, "A later incident", "").await.unwrap();
+    assert!(settle(|| incidents().len() == 2).await, "Real recovery permits a later incident to notify again");
+    assert_eq!(w.hub.timeline(&agent.id,usize::MAX).unwrap().iter().filter(|entry| entry.kind == EntryKind::Said).count(), 2, "Successful source history is retained");
+}
+
+#[tokio::test]
+async fn recurring_task_fork_storage_blockers_notify_once() {
+    let w = world(Mode::Auto, false).await;
+    w.hub.accept(signal("blocker-context", "blocker-context", "Retain the source history")).await.unwrap();
+    assert!(settle(|| w.hub.store.agents(10).unwrap()[0].status == AgentStatus::Complete).await);
+    let parent = w.hub.store.agents(10).unwrap()[0].clone();
+    let mut config = w.hub.config.clone();
+    config.database = config.artifacts.join("blocked-dispatch.sqlite3");
+    config.min_free_bytes = u64::MAX;
+    let store = Store::open(&config.database).unwrap();
+    store.save_agent(&parent).unwrap();
+    for index in 0..2 {
+        store.save_task(&TaskItem {id:format!("blocked-work-{index}"),text:format!("Investigate source {index}"),agent_id:parent.id.clone(),status:TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),position:index as f64,images:vec![],created_at:now(),updated_at:now()}).unwrap();
+    }
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let mut hub = Hub::new(config.clone(), store);
+    hub.with_harness(Arc::new(FakeHarness::new(calls.clone(), false)));
+    for _ in 0..5 {hub.hand_out_open_work().await;}
+    let notices = || hub.timeline(&parent.id,usize::MAX).unwrap().into_iter().filter(|entry|entry.kind==EntryKind::Notice&&entry.detail=="blocked-work-0").count();
+    assert_eq!(notices(),1,"One unresolved producer condition must have one durable notification");
+    assert!(hub.store.task_forks().unwrap().is_empty());
+    assert!(calls.lock().unwrap().started.is_empty());
+    let mut restarted = Hub::new(config.clone(), Store::open(&config.database).unwrap());
+    restarted.with_harness(Arc::new(FakeHarness::new(calls.clone(), false)));
+    restarted.hand_out_open_work().await;
+    assert_eq!(notices(),1,"Restart retains the unresolved condition receipt");
+    config.min_free_bytes=0;
+    let mut recovered = Hub::new(config.clone(), Store::open(&config.database).unwrap());
+    recovered.with_harness(Arc::new(FakeHarness::new(calls.clone(), true)));
+    recovered.hand_out_open_work().await;
+    assert_eq!(recovered.store.task_forks().unwrap().len(),2,"Capacity recovery preserves worker dispatch eligibility");
+    assert_eq!(notices(),2,"Real recovery remains visible alongside the original blocker");
 }
 
 #[tokio::test]
