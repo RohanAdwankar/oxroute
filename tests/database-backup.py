@@ -22,11 +22,35 @@ class DatabaseBackup(unittest.TestCase):
             selected, other = root / 'selected', root / 'other'
             selected.mkdir(); other.mkdir()
             with patch.dict(os.environ, {'OXROUTE_BACKUP_ROOT': str(selected)}):
-                self.assertTrue(backup.select_root([other]).samefile(selected))
+                chosen, device = backup.select_root([other])
+                self.assertTrue(chosen.samefile(selected))
+                self.assertEqual(device, selected.stat().st_dev)
             for invalid in ('', str(root / 'missing')):
                 with patch.dict(os.environ, {'OXROUTE_BACKUP_ROOT': invalid}):
                     with self.assertRaises((RuntimeError, FileNotFoundError)):
                         backup.select_root([other])
+
+    def test_selected_volume_survives_path_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidates = [path for path in (Path('/tmp'), Path('/dev/shm')) if path.is_dir() and path.stat().st_dev != root.stat().st_dev]
+            if not candidates:
+                self.skipTest('A second filesystem is required for path replacement')
+            with tempfile.TemporaryDirectory(dir=candidates[0]) as foreign:
+                selected = root / 'selected'
+                selected.mkdir()
+                with patch.dict(os.environ, {'OXROUTE_BACKUP_ROOT': str(selected)}):
+                    path, device = backup.select_root([])
+                selected.rename(root / 'retained')
+                selected.symlink_to(foreign, target_is_directory=True)
+                descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    self.assertNotEqual(os.fstat(descriptor).st_dev, device)
+                    with self.assertRaises(RuntimeError):
+                        backup.check_volume(path, device)
+                    self.assertFalse((path / 'archive.gz').exists())
+                finally:
+                    os.close(descriptor)
 
     def test_destination_change_preserves_source_and_recovery_state(self):
         with tempfile.TemporaryDirectory() as directory:
