@@ -1,0 +1,10 @@
+[Unit]
+Description=Compatible daemon correction
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=15s
+Unit=compatible-daemon.service
+
+[Install]
+WantedBy=timers.target
