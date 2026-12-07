@@ -4983,6 +4983,33 @@ async fn native_coordination_preserves_stopped_recipients_for_both_delivery_mode
 }
 
 #[tokio::test]
+async fn validation_guidance_covers_every_turn_origin() {
+    let w = world(Mode::Ask, false).await;
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    let ordinary = w.hub.create_agent(None).unwrap();
+    for agent in [focus, ordinary] {
+        for origin in ["direct", "automatic", "event"] {
+            let before = w.calls.lock().unwrap().started.len();
+            match origin {
+                "direct" => w.hub.say_to(&agent.id, "Inspect available work").await.unwrap(),
+                "automatic" => w.hub.ask_quietly(&agent.id, "Inspect retained work", "Local observation").await.unwrap(),
+                _ => w.hub.wake_once(&agent.id, &format!("validation-guidance:{}", agent.id), "Inspect available work", "").await.unwrap(),
+            }
+            assert!(settle(|| w.calls.lock().unwrap().started.len() > before).await);
+            let inputs = w.calls.lock().unwrap().started[before].1.clone();
+            assert!(inputs.iter().filter_map(TurnInput::as_text).any(|text|
+                text.contains("Before write-heavy validation") && text.contains("cgroup")
+                    && text.contains("resolved temporary, cache and output filesystems")
+                    && text.contains("native dependencies") && text.contains("service headroom")
+                    && text.contains("fail fast") && text.contains("divergent snapshots")
+                    && text.contains("no cleanup, remote data-transfer, service restart or activation permission")
+            ), "Missing resource guidance for {} {origin}", agent.id);
+            assert!(settle(|| w.hub.store.agent(&agent.id).unwrap().unwrap().status != AgentStatus::Working).await);
+        }
+    }
+}
+
+#[tokio::test]
 async fn focus_projects_connector_outputs_on_every_turn_origin() {
     let w = world(Mode::Ask, false).await;
     let focus = w.hub.ensure_focus_agent().await.unwrap();
