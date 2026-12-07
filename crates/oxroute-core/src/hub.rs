@@ -45,6 +45,7 @@ use crate::store::{ActiveTurn, Store};
 use crate::tags::{self, Arranged, Board};
 
 mod focus;
+mod conditions;
 mod fork_merges;
 mod gmail_access;
 pub use gmail_access::{GmailAccess, GmailRequest};
@@ -2157,12 +2158,18 @@ impl Hub {
             (*turn.origin.lock().unwrap(), turn.final_delivered.load(Ordering::SeqCst))
         } else { (origin, false) };
         let worker=self.store.task_forks().ok().is_some_and(|forks|forks.iter().any(|(_,_,child)|child==&agent.id));
-        if worker {
-            self.record(&agent.id, EntryKind::Notice, &format!("Worker turn failed: {error}"), "task-worker-error", "");
-            let _=self.notify_task_parent(&agent.id);
+        let text = if worker {format!("Worker turn failed: {error:#}")} else {format!("The turn failed: {error:#}")};
+        let detail = if worker {"task-worker-error"} else {""};
+        let notify = if let Some(kind) = conditions::storage_failure_kind(error) {
+            match self.storage_condition(&agent.id, "turn", Some(kind), &text, detail) {
+                Ok(transition) => transition,
+                Err(error) => {tracing::error!(%error, "could not retain storage incident"); false}
+            }
         } else {
-            self.record(&agent.id, EntryKind::Notice, &format!("The turn failed: {error}"), "", "");
-        }
+            self.record(&agent.id, EntryKind::Notice, &text, detail, "");
+            true
+        };
+        if worker && notify {let _ = self.notify_task_parent(&agent.id);}
         if !delivered {
             if matches!(origin, TurnOrigin::User | TurnOrigin::Unattributed) {
                 let target = turn.and_then(|turn| turn.target.clone()).or_else(|| target.cloned());
@@ -2618,6 +2625,9 @@ impl Hub {
             if let Err(error)=self.store.set(&format!("turn-final:{}",turn.artifact_dir.display()),"true") {tracing::error!(%error,"could not retain final delivery marker");}
         }
         self.finish_focus_turn(&agent.id, &turn, "completed")?;
+        if let Err(error) = self.storage_condition(&agent.id, "turn", None, "Turn processing resumed: output retained", "") {
+            tracing::error!(%error, "could not retain storage recovery");
+        }
         self.emit(Event::TurnFinished {
             agent_id: agent.id.clone(),
             status: "completed".into(),
@@ -2739,7 +2749,10 @@ impl Hub {
             && task.parent_task_id.is_empty() && task.blocked_by_task_id.is_empty()
             && !forks.iter().any(|(id, _, _)| id == &task.id)
         ).collect();
-        if tasks.len() < 2 { return Ok(vec![]); }
+        if tasks.len() < 2 {
+            self.clear_fork_condition(&parent.id, "Task fork blocker cleared: no eligible batch remains", "");
+            return Ok(vec![]);
+        }
         let mut children = vec![];
         for task in tasks {
             // Copying a timeline writes both database pages and WAL pages.
@@ -2747,16 +2760,22 @@ impl Hub {
             let reserve = self.config.min_free_bytes.saturating_add(self.store.timeline_bytes(&parent.id)?.saturating_mul(3));
             let database_dir = self.config.database.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(&self.config.artifacts);
             if free_bytes(&self.config.artifacts) < reserve || free_bytes(database_dir) < reserve {
-                self.record(&parent.id, EntryKind::Notice, "Task forks paused: insufficient disk space to preserve conversation history", &task.id, "");
+                self.storage_condition(&parent.id, "task-forks", Some("reserve"), "Task forks paused: insufficient disk space to preserve conversation history", &task.id)?;
                 break;
             }
             let child = match self.fork_with_layout(&parent.id, false, None, false).await {
                 Ok(child) => child,
                 Err(error) => {
-                    self.record(&parent.id, EntryKind::Notice, &format!("Task fork could not start: {error}"), &task.id, "");
+                    let text = format!("Task fork could not start: {error:#}");
+                    if let Some(kind) = conditions::storage_failure_kind(&error) {
+                        self.storage_condition(&parent.id, "task-forks", Some(kind), &text, &task.id)?;
+                    } else {
+                        self.record(&parent.id, EntryKind::Notice, &text, &task.id, "");
+                    }
                     break;
                 }
             };
+            self.clear_fork_condition(&parent.id, "Task forks resumed: conversation history preserved", &task.id);
             if !self.store.assign_task_fork(&task.id, &parent.id, &child.id)? {
                 self.store.set_agent_archived(&child.id, true, false)?;
                 continue;
