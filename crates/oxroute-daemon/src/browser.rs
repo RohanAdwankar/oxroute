@@ -281,7 +281,7 @@ impl Live {
         if !sandbox_requested {
             command.arg("--no-sandbox");
         }
-        let mut child = command.args(["--headless=new", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--disable-dev-shm-usage", "--window-size=1280,800", "--restore-last-session"])
+        let mut child = command.args(["--headless=new", "--disable-blink-features=AutomationControlled", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1", "--no-first-run", "--disable-dev-shm-usage", "--window-size=1280,800", "--restore-last-session"])
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg("about:blank")
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
@@ -321,11 +321,7 @@ impl Live {
             target: target["id"].as_str().context("Missing page id")?.into(),
             sandbox_requested,
         };
-        live.call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width":viewport.width,"height":viewport.height,"deviceScaleFactor":1,"mobile":false}),
-        )
-        .await?;
+        live.emulate().await?;
         live.call("Page.enable", json!({})).await?;
         match live.isolation().await {
             Ok(evidence)
@@ -419,6 +415,22 @@ impl Live {
         .await?;
         self.socket = socket;
         self.target = target.into();
+        self.emulate().await
+    }
+    /// Sizes the page and presents a regular Chrome identity: headless builds
+    /// announce "HeadlessChrome" in the user agent and client hints, which sites
+    /// and their firewalls reject.
+    async fn emulate(&mut self) -> Result<()> {
+        let version = self.call("Browser.getVersion", json!({})).await?;
+        let user_agent = version["userAgent"].as_str().context("Missing user agent")?.replace("HeadlessChrome", "Chrome");
+        let full = version["product"].as_str().and_then(|p| p.split('/').nth(1)).context("Missing browser version")?;
+        let major = full.split('.').next().unwrap_or(full);
+        let brands = |version: &str| json!([{"brand":"Not/A)Brand","version":"8"},{"brand":"Chromium","version":version},{"brand":"Google Chrome","version":version}]);
+        self.call(
+            "Emulation.setUserAgentOverride",
+            json!({"userAgent":user_agent,"userAgentMetadata":{"brands":brands(major),"fullVersionList":brands(full),"platform":"Linux","platformVersion":"","architecture":"x86","model":"","mobile":false}}),
+        )
+        .await?;
         self.call(
             "Emulation.setDeviceMetricsOverride",
             json!({"width":self.viewport.width,"height":self.viewport.height,"deviceScaleFactor":1,"mobile":false}),
@@ -1212,5 +1224,37 @@ mod discovery {
         assert_eq!(find_browser(None, Some(bin.clone().into()), &roots).unwrap(), bin.join("chromium"));
         assert_eq!(find_browser(Some("/x/chrome".into()), Some(bin.into()), &roots).unwrap(), PathBuf::from("/x/chrome"));
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
+
+    #[tokio::test]
+    async fn browser_reports_no_headless_or_automation_markers() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let request = tokio::spawn(async move {
+            let (mut stream, _) = server.accept().await.unwrap();
+            let mut buffer = vec![0; 8192];
+            let n = stream.read(&mut buffer).await.unwrap();
+            let body = "<title>ok</title>";
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buffer[..n]).to_lowercase()
+        });
+        let profile = std::env::temp_dir().join(format!("oxroute-headless-markers-{}", std::process::id()));
+        let mut live = Live::launch(profile.clone(), Viewport::default()).await.unwrap();
+        live.call("Page.navigate", json!({"url": url})).await.unwrap();
+        let sent = request.await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let page = live.call("Runtime.evaluate", json!({"expression":"JSON.stringify({webdriver:navigator.webdriver,agent:navigator.userAgent,brands:navigator.userAgentData.brands.map(b=>b.brand)})","returnByValue":true})).await.unwrap();
+        live.shutdown().await;
+        let _ = std::fs::remove_dir_all(profile);
+        let page = page["result"]["value"].as_str().unwrap().to_lowercase();
+        assert!(page.contains("\"webdriver\":false"), "{page}");
+        assert!(!page.contains("headless"), "{page}");
+        assert!(!sent.contains("headless"), "{sent}");
     }
 }
