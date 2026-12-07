@@ -14,8 +14,9 @@ HEADROOM = 1024**3
 CHUNK = 8 * 1024**2
 
 
-def check_volume(path):
-    expected = os.environ.get('OXROUTE_BACKUP_DEVICE')
+def check_volume(path, expected=None):
+    if expected is None:
+        expected = os.environ.get('OXROUTE_BACKUP_DEVICE')
     if expected is not None and path.stat().st_dev != int(expected):
         raise RuntimeError('Backup destination filesystem changed')
 
@@ -30,8 +31,10 @@ def select_root(candidates):
             raise RuntimeError('Backup destination is not a directory')
     else:
         root = max(map(Path, candidates), key=lambda path: shutil.disk_usage(path).free)
+    device = root.stat().st_dev
     room(root)
-    return root
+    check_volume(root, device)
+    return root, device
 
 
 def room(path):

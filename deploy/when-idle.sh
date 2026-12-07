@@ -53,13 +53,16 @@ tui_binary=$HOME/.local/bin/oxroute
 web=$HOME/.local/share/oxroute/web
 math=$HOME/.local/share/oxroute/math
 database=$HOME/.local/state/oxroute/oxroute.sqlite3
-backup_root=$(uv run --no-project python -c '
-import runpy,sys
+selection=$(uv run --no-project python -c '
+import json,runpy,sys
 backup = runpy.run_path(sys.argv[1])
-print(backup["select_root"](sys.argv[2:]))
+root,device = backup["select_root"](sys.argv[2:])
+print(json.dumps({"root":str(root),"device":device}))
 ' "$repository/deploy/database-backup.py" /tmp "$state")
+backup_root=$(jq -er .root <<< "$selection")
+OXROUTE_BACKUP_DEVICE=$(jq -er '.device | numbers' <<< "$selection")
 exec 8<"$backup_root"
-OXROUTE_BACKUP_DEVICE=$(stat -Lc %d /proc/self/fd/8)
+test "$(stat -Lc %d /proc/self/fd/8)" = "$OXROUTE_BACKUP_DEVICE"
 export OXROUTE_BACKUP_DEVICE
 backup=$(mktemp -d "$backup_root/oxroute-deploy.XXXXXX")
 export TMPDIR=$backup
