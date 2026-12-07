@@ -561,6 +561,14 @@ impl Hub {
         });
     }
 
+    /// Focus alone reads very long histories every turn, so its Claude process
+    /// compacts at a smaller window than the model's, keeping each restart and
+    /// each compaction cheap.
+    fn session_env(&self, agent: &Agent) -> Vec<(String, String)> {
+        let focus = agent.backend == Backend::ClaudeCode && self.focus_agent_id().ok().flatten().as_deref() == Some(agent.id.as_str());
+        if focus { vec![("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), self.config.focus_compact_window.to_string())] } else { vec![] }
+    }
+
     // -- lifecycle -------------------------------------------------------
 
     /// Start every background task: the harness pumps, the sources, the stall
@@ -649,6 +657,7 @@ impl Hub {
                 resume: Some(saved.session_id.clone()),
                 ephemeral: false,
             native_tools: Some(tools),
+            env: self.session_env(&agent),
             };
             match harness.recover(&saved.session_id, &spec).await {
                 Ok(Some(snapshot)) => {
@@ -795,6 +804,7 @@ impl Hub {
                         model: agent.model.clone(), cwd: agent.cwd.clone(),
                         resume: Some(turn.session.clone()), ephemeral: false,
                         native_tools: Some(self.native_tools(&id)?),
+                        env: vec![],
                     };
                     let snapshot = self.harness(agent.backend).recover(&turn.session, &spec).await?
                         .context("active Codex turn was not retained")?;
@@ -1700,6 +1710,7 @@ impl Hub {
             resume: None,
             ephemeral: false,
             native_tools: Some(self.native_tools(&fork_id)?),
+            env: self.session_env(&agent),
         };
         let session = harness.fork(&agent.session_id, &spec, false).await?;
         let title = format!("{} fork", agent.name);
@@ -2171,6 +2182,7 @@ impl Hub {
             resume: Some(agent.session_id.clone()).filter(|s| !s.is_empty()),
             ephemeral: false,
             native_tools: Some(self.native_tools(&agent.id)?),
+            env: self.session_env(&agent),
         };
         let session = harness.open(&spec).await?;
         if session != agent.session_id {
@@ -2935,6 +2947,7 @@ impl Hub {
             resume: None,
             ephemeral: true,
             native_tools: Some(self.native_tools(&side_id)?),
+            env: vec![],
         };
         let session = harness.fork(&agent.session_id, &spec, true).await?;
         let question = inputs

@@ -125,6 +125,7 @@ struct FileLimits {
     stall_timeout: Option<f64>,
     watchdog_turn_timeout: Option<f64>,
     watchdog_quiet_timeout: Option<f64>,
+    focus_compact_window: Option<u64>,
     min_free_bytes: Option<u64>,
 }
 
@@ -180,6 +181,8 @@ pub struct Config {
     pub watchdog_turn_timeout: f64,
     /// A running turn with nothing new on its timeline this long prompts one too.
     pub watchdog_quiet_timeout: f64,
+    /// Token window at which Focus's Claude session auto-compacts.
+    pub focus_compact_window: u64,
     /// Below this much free disk, refuse new work rather than running out of
     /// space halfway through a write.
     pub min_free_bytes: u64,
@@ -441,6 +444,10 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .or(file.limits.watchdog_quiet_timeout)
                 .unwrap_or(1200.0),
+            focus_compact_window: from_env(&["OXROUTE_FOCUS_COMPACT_WINDOW"])
+                .and_then(|v| v.parse().ok())
+                .or(file.limits.focus_compact_window)
+                .unwrap_or(250_000),
             min_free_bytes: from_env(&["OXROUTE_MIN_FREE_BYTES"])
                 .and_then(|v| v.parse().ok())
                 .or(file.limits.min_free_bytes)

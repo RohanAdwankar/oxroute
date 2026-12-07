@@ -29,6 +29,8 @@ use tokio::sync::broadcast;
 struct Calls {
     started: Vec<(String, Vec<TurnInput>)>,
     opening: usize,
+    /// The environment each opened session was asked to run with.
+    opened_env: Vec<Vec<(String, String)>>,
     /// When each turn began, so a test can tell serialized from concurrent.
     start_times: Vec<std::time::Instant>,
     interrupted: Vec<String>,
@@ -119,6 +121,7 @@ impl Harness for FakeHarness {
     async fn open(&self, spec: &SessionSpec) -> Result<String> {
         anyhow::ensure!(!self.open_error,"runtime session unavailable");
         self.calls.lock().unwrap().opening+=1;
+        self.calls.lock().unwrap().opened_env.push(spec.env.clone());
         if !self.open_delay.is_zero() {
             tokio::time::sleep(self.open_delay).await;
         }
@@ -535,6 +538,7 @@ async fn build(mode: Mode, options: Harnessed) -> World {
         stall_timeout: 600.0,
         watchdog_turn_timeout: 1800.0,
         watchdog_quiet_timeout: 1200.0,
+        focus_compact_window: 250_000,
         min_free_bytes: 0,
         slack_app_token: None,
         slack_bot_token: None,
@@ -4940,4 +4944,18 @@ async fn watchdog_prompts_focus_once_per_stall_and_exempts_focus_and_stopped_ses
     w.hub.store.add_entry(&slow.id, start + 60.0 * 60.0, EntryKind::Said, "Still going", "", "").unwrap();
     w.hub.sweep_watchdog(start + 100.0 * 60.0).await.unwrap();
     assert_eq!(prompts().len(), 2, "a stall after new progress is reported again");
+}
+
+#[tokio::test]
+async fn only_focus_compacts_its_claude_session_at_the_smaller_window() {
+    let w = build(Mode::Ask, Harnessed { backend: Backend::ClaudeCode, ..Default::default() }).await;
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    let other = w.hub.create_agent(None).unwrap();
+    for agent in [&focus, &other] {
+        w.hub.say_to(&agent.id, "Check the current work").await.unwrap();
+        assert!(settle(|| w.hub.store.agent(&agent.id).unwrap().unwrap().status != AgentStatus::Working && w.calls.lock().unwrap().started.len() > 0).await);
+    }
+    let envs = w.calls.lock().unwrap().opened_env.clone();
+    let window = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "250000".to_string());
+    assert_eq!(envs.iter().filter(|env| env.contains(&window)).count(), 1, "exactly the Focus session gets the window: {envs:?}");
 }

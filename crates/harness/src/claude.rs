@@ -138,7 +138,7 @@ impl ClaudeHarness {
         }
 
         let cwd = if spec.cwd.is_empty() { &self.default_cwd } else { &spec.cwd };
-        let (child, mut lines) = JsonChild::spawn(&self.argv(&session, spec, from), Some(cwd))
+        let (child, mut lines) = JsonChild::spawn(&self.argv(&session, spec, from), Some(cwd), &spec.env)
             .context("starting Claude Code")?;
         self.sessions
             .lock()
@@ -598,6 +598,27 @@ printf '%s' '{"structured_output":{"decision":"finished"}}'
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn session_environment_reaches_the_spawned_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("oxroute-env-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let binary = root.join("claude");
+        std::fs::write(&binary, "#!/bin/sh\nprintf '%s' \"$OXROUTE_TEST_WINDOW\" > seen\ncat > /dev/null\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let harness = ClaudeHarness::bare(binary.to_str().unwrap(), root.to_str().unwrap(), "bypassPermissions");
+        let mut spec = spec("fixture", None);
+        spec.env = vec![("OXROUTE_TEST_WINDOW".into(), "123".into())];
+        harness.open(&spec).await.unwrap();
+        for _ in 0..50 {
+            if root.join("seen").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(std::fs::read_to_string(root.join("seen")).unwrap(), "123");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn native_tools_preserve_existing_runtime_permissions() {
         let harness=ClaudeHarness::bare("claude","/work","bypassPermissions");
@@ -618,6 +639,7 @@ printf '%s' '{"structured_output":{"decision":"finished"}}'
             resume: resume.map(str::to_string),
             ephemeral: false,
             native_tools: None,
+            env: vec![],
         }
     }
 

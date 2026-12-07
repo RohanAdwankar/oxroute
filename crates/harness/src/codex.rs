@@ -1024,7 +1024,7 @@ mod tests {
             assert!(tokio::time::timeout(Duration::from_millis(200), listener.accept()).await.is_err());
         });
         let harness = CodexHarness::new(CodexConfig {binary:"codex".into(),url,default_cwd:"/work".into(),effort:"medium".into(),title_model:None});
-        let spec = SessionSpec {model:"fixture".into(),cwd:"/work".into(),resume:Some("retained-thread".into()),ephemeral:false,native_tools:None};
+        let spec = SessionSpec {model:"fixture".into(),cwd:"/work".into(),resume:Some("retained-thread".into()),ephemeral:false,native_tools:None,env:vec![]};
         let error = harness.open(&spec).await.unwrap_err();
         assert!(error.downcast_ref::<ConnectionError>().is_some(), "{error}");
         server.await.unwrap();
@@ -1033,7 +1033,7 @@ mod tests {
     #[test]
     fn native_tools_extend_runtime_configuration() {
         let harness=super::CodexHarness::new(super::CodexConfig {binary:"codex".into(),url:"ws://127.0.0.1:1".into(),default_cwd:"/work".into(),effort:"medium".into(),title_model:Some("fixture".into())});
-        let spec=super::SessionSpec {model:"fixture".into(),cwd:"/work".into(),resume:None,ephemeral:false,native_tools:Some(crate::NativeTools{url:"http://127.0.0.1:1/api/agent-tools/source".into(),token:"fixture-token".into()})};
+        let spec=super::SessionSpec {model:"fixture".into(),cwd:"/work".into(),resume:None,ephemeral:false,native_tools:Some(crate::NativeTools{url:"http://127.0.0.1:1/api/agent-tools/source".into(),token:"fixture-token".into()}),env:vec![]};
         let options=harness.thread_options(&spec);
         assert_eq!(options["config"]["mcp_servers.oxroute_internal"]["http_headers"]["Authorization"],"Bearer fixture-token");
         assert_eq!(options["sandbox"],super::SANDBOX);

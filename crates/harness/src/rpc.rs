@@ -111,6 +111,7 @@ impl JsonChild {
     pub fn spawn(
         argv: &[String],
         cwd: Option<&str>,
+        env: &[(String, String)],
     ) -> Result<(Self, mpsc::UnboundedReceiver<Value>)> {
         let (program, args) = argv
             .split_first()
@@ -122,7 +123,8 @@ impl JsonChild {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .kill_on_drop(true)
+            .envs(env.iter().map(|(k, v)| (k, v)));
         if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
             command.current_dir(dir);
         }

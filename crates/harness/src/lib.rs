@@ -49,6 +49,8 @@ pub struct SessionSpec {
     /// Vanishes when the turn ends; used for side questions.
     pub ephemeral: bool,
     pub native_tools: Option<NativeTools>,
+    /// Extra environment for the runtime process, set when it is spawned.
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone)]
