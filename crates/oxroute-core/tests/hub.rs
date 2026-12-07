@@ -2491,6 +2491,11 @@ async fn a_claude_follow_up_interrupts_the_running_turn() {
     let w = queueing_world().await;
     w.hub.accept(signal("100.0", "100.0", "the first thing")).await.unwrap();
     assert!(settle(|| w.calls.lock().unwrap().started.len() == 1).await);
+    // A turn that has shown no output yet waits instead; once it is working, a newer message replaces it.
+    let agent = w.hub.store.agents(10).unwrap()[0].id.clone();
+    let before = w.hub.store.agent(&agent).unwrap().unwrap().activity;
+    w.harness_item(&agent, serde_json::json!({"id":"i1","type":"commandExecution","status":"completed","command":"ls"})).await;
+    assert!(settle(|| w.hub.store.agent(&agent).unwrap().unwrap().activity != before).await);
 
     w.hub.accept(signal("100.0", "101.0", "the second thing")).await.unwrap();
     assert!(settle(|| w.calls.lock().unwrap().started.len() == 2).await);
@@ -4958,4 +4963,26 @@ async fn only_focus_compacts_its_claude_session_at_the_smaller_window() {
     let envs = w.calls.lock().unwrap().opened_env.clone();
     let window = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW".to_string(), "250000".to_string());
     assert_eq!(envs.iter().filter(|env| env.contains(&window)).count(), 1, "exactly the Focus session gets the window: {envs:?}");
+}
+
+#[tokio::test]
+async fn a_claude_turn_with_no_output_yet_is_not_interrupted_by_a_new_message() {
+    let w = build(Mode::Ask, Harnessed { backend: Backend::ClaudeCode, hang: true, ..Default::default() }).await;
+    let agent = w.hub.create_agent(None).unwrap();
+    w.hub.say_to(&agent.id, "First question").await.unwrap();
+    assert!(settle(|| w.calls.lock().unwrap().started.len() == 1).await);
+    let session = w.hub.store.agent(&agent.id).unwrap().unwrap().session_id;
+    for text in ["Second question", "Third question"] { w.hub.say_to(&agent.id, text).await.unwrap(); }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(w.calls.lock().unwrap().interrupted.is_empty(), "a turn that has produced nothing is left running");
+    assert_eq!(w.calls.lock().unwrap().started.len(), 1, "the messages wait behind it");
+    w.harness.send(HarnessEvent::TurnFinished { session: session.clone(), status: "completed".into() }).unwrap();
+    assert!(settle(|| w.calls.lock().unwrap().started.len() == 2).await);
+    let texts = w.calls.lock().unwrap().started[1].1.iter().filter_map(TurnInput::as_text).collect::<Vec<_>>().join(" ");
+    assert!(texts.contains("Second question") && texts.contains("Third question"), "both arrive together in the next turn: {texts}");
+    // Once the turn has shown any output, a newer message does replace it.
+    w.harness.send(HarnessEvent::Item { session, item: serde_json::json!({"type":"toolCall","id":"t1","tool":"Bash","status":"completed","arguments":{}}) }).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    w.hub.say_to(&agent.id, "Fourth question").await.unwrap();
+    assert!(settle(|| w.calls.lock().unwrap().interrupted.len() == 1).await);
 }

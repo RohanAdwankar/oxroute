@@ -135,6 +135,8 @@ struct Live {
     /// Focus ended a background turn with nothing to say, so whatever the runtime makes it add is not shown.
     silent: AtomicBool,
     final_delivered: AtomicBool,
+    /// Set by the first thing the runtime reports doing or saying this turn.
+    produced: AtomicBool,
     origin: Mutex<TurnOrigin>,
 }
 
@@ -163,6 +165,7 @@ impl Live {
             final_answer: AtomicBool::new(false),
             silent: AtomicBool::new(false),
             final_delivered: AtomicBool::new(false),
+            produced: AtomicBool::new(false),
             origin: Mutex::new(TurnOrigin::Unattributed),
         }
     }
@@ -838,6 +841,7 @@ impl Hub {
                 self.emit(Event::TurnStarted { agent_id });
             }
             HarnessEvent::Item { item, .. } => {
+                if let Some(turn) = self.live.lock().await.get(&agent_id) { turn.produced.store(true, Ordering::SeqCst); }
                 let _ = self.store.touch_agent(&agent_id, None, now());
                 let activity = {
                     let live = self.live.lock().await;
@@ -880,6 +884,7 @@ impl Hub {
                     let Some(turn) = live.get(&agent_id) else {
                         return;
                     };
+                    turn.produced.store(true, Ordering::SeqCst);
                     if final_answer { turn.final_answer.store(true, Ordering::SeqCst); }
                     let mut answer = turn.answer.lock().unwrap();
                     // The phase-marked final answer wins; otherwise the first
@@ -1984,9 +1989,13 @@ impl Hub {
                 reply_context,
                 admission,
             });
-        if let Err(error) = self.interrupt(&id).await {
-            tracing::warn!(agent = id, %error, "could not interrupt turn before follow-up");
-            self.emit(Event::Notice { text: format!("Could not stop the current turn: {error}") });
+        // A Claude turn that has said and done nothing is usually still waiting on the
+        // API, and ending it only restarts that wait, so the message waits its turn.
+        if !self.awaiting_first_output(&agent).await {
+            if let Err(error) = self.interrupt(&id).await {
+                tracing::warn!(agent = id, %error, "could not interrupt turn before follow-up");
+                self.emit(Event::Notice { text: format!("Could not stop the current turn: {error}") });
+            }
         }
         let hub = self.clone();
         tokio::spawn(async move {
@@ -2023,6 +2032,11 @@ impl Hub {
                 tracing::error!(agent = agent.id, %error, "turn failed");
             }
         });
+    }
+
+    async fn awaiting_first_output(&self, agent: &Agent) -> bool {
+        agent.backend == Backend::ClaudeCode
+            && self.live.lock().await.get(&agent.id).is_some_and(|turn| !turn.done() && !turn.produced.load(Ordering::SeqCst))
     }
 
     async fn lock_for(&self, agent_id: &str) -> Arc<AsyncMutex<()>> {
