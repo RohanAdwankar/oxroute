@@ -2,6 +2,7 @@
 import gzip
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -15,6 +16,44 @@ spec.loader.exec_module(backup)
 
 
 class DatabaseBackup(unittest.TestCase):
+    def test_explicit_destination_never_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            selected, other = root / 'selected', root / 'other'
+            selected.mkdir(); other.mkdir()
+            with patch.dict(os.environ, {'OXROUTE_BACKUP_ROOT': str(selected)}):
+                self.assertTrue(backup.select_root([other]).samefile(selected))
+            for invalid in ('', str(root / 'missing')):
+                with patch.dict(os.environ, {'OXROUTE_BACKUP_ROOT': invalid}):
+                    with self.assertRaises((RuntimeError, FileNotFoundError)):
+                        backup.select_root([other])
+
+    def test_destination_change_preserves_source_and_recovery_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database, archive = root / 'source.sqlite3', root / 'snapshot.gz'
+            with sqlite3.connect(database) as live:
+                live.executescript("PRAGMA journal_mode=WAL; CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT); INSERT INTO kv VALUES('review:fixture','saved');")
+                live.commit()
+                device = root.stat().st_dev
+                with patch.dict(os.environ, {'OXROUTE_BACKUP_DEVICE': str(device)}):
+                    backup.backup_stopped(database, archive)
+                live.execute("UPDATE kv SET value='retained correction'"); live.commit()
+                wal = root / 'source.sqlite3-wal'
+                retained = wal.stat().st_size
+                self.assertGreater(retained, 0)
+                with patch.dict(os.environ, {'OXROUTE_BACKUP_DEVICE': str(device + 1)}):
+                    with self.assertRaises(RuntimeError):
+                        backup.backup_stopped(database, root / 'rejected.gz')
+                    self.assertEqual(wal.stat().st_size, retained)
+                    self.assertFalse((root / 'rejected.gz').exists())
+                    with self.assertRaises(RuntimeError):
+                        backup.restore_reviews(database, archive)
+                self.assertEqual(live.execute('SELECT value FROM kv').fetchone()[0], 'retained correction')
+                with patch.dict(os.environ, {'OXROUTE_BACKUP_DEVICE': str(device)}):
+                    backup.restore_reviews(database, archive)
+                self.assertEqual(live.execute('SELECT value FROM kv').fetchone()[0], 'saved')
+
     def test_human_decisions_survive_review_rollback(self):
         with tempfile.TemporaryDirectory() as directory:
             database, archive = (Path(directory) / name for name in ('live.sqlite3', 'snapshot.gz'))
