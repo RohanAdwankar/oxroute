@@ -76,6 +76,7 @@ struct Runtime {
     read_failed: bool,
     tail_only: bool,
     available: bool,
+    durable_turns: usize,
 }
 
 fn timestamp(value: &Value) -> Option<f64> {
@@ -281,6 +282,25 @@ fn partition(
 }
 
 impl Store {
+    fn development_runtime(
+        &self,
+        agent: &str,
+        mut native: Runtime,
+        start: f64,
+        end: f64,
+    ) -> Result<Runtime> {
+        let recorded = self.with(|c| {
+            if !c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='development_turns')", [], |r| r.get::<_, bool>(0))? {
+                return Ok(Vec::new());
+            }
+            let mut query = c.prepare("SELECT started_at,finished_at,artifact_dir FROM development_turns WHERE agent_id=?1 AND started_at<?3 AND finished_at>?2 AND finished_at>=started_at ORDER BY started_at")?;
+            Ok(query.query_map(params![agent,start,end], |r| Ok((r.get::<_, f64>(0)?,r.get::<_, f64>(1)?,r.get::<_, String>(2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?)
+        })?;
+        native.durable_turns = recorded.len();
+        native.turns.extend(recorded);
+        Ok(native)
+    }
+
     pub fn record_development_trace(
         &self,
         actor: &str,
@@ -418,13 +438,14 @@ impl Store {
                         Runtime::default()
                     }
                 });
+                let data = self.development_runtime(&actor.agent_id, data.clone(), start, end)?;
                 let turns = clipped(&data.turns, start, end);
                 if actor.role == "coordination" {
                     coordination.extend(turns.clone());
                 } else {
                     work.extend(turns.clone());
                 }
-                lanes.push(json!({"label":format!("{} · {}",actor.role,name),"agentId":actor.agent_id,"turns":turns.into_iter().map(|(a,b,id)|json!({"start":a,"end":b,"turnId":id})).collect::<Vec<_>>(),"tools":clipped(&data.tools,start,end).into_iter().map(|(a,b,name)|json!({"start":a,"end":b,"name":name})).collect::<Vec<_>>(),"runtimeAvailable":data.available,"tailOnly":data.tail_only,"excludedRecords":data.malformed,"readFailed":data.read_failed}));
+                lanes.push(json!({"label":format!("{} · {}",actor.role,name),"agentId":actor.agent_id,"turns":turns.into_iter().map(|(a,b,id)|json!({"start":a,"end":b,"turnId":id})).collect::<Vec<_>>(),"tools":clipped(&data.tools,start,end).into_iter().map(|(a,b,name)|json!({"start":a,"end":b,"name":name})).collect::<Vec<_>>(),"runtimeAvailable":data.available||data.durable_turns>0,"nativeRuntimeAvailable":data.available,"durableTurnObservations":data.durable_turns,"tailOnly":data.tail_only,"excludedRecords":data.malformed,"readFailed":data.read_failed}));
             }
             let source_title = self.with(|c| {
                 Ok(c.query_row(
@@ -452,7 +473,7 @@ impl Store {
         let forward=self.with(|c| {
             let available=c.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='development_turns')",[],|r|r.get::<_,bool>(0))?;
             if !available { return Ok(json!({"available":false,"observations":[]})); }
-            let mut query=c.prepare("SELECT d.agent_id,d.source_context_entry_id,d.trigger_kind,d.started_at,d.finished_at,d.outcome,a.name FROM development_turns d JOIN agents a ON a.id=d.agent_id WHERE d.started_at>=?1 AND d.started_at<=?2 ORDER BY d.started_at DESC LIMIT 2000")?;
+            let mut query=c.prepare("SELECT d.agent_id,d.source_context_entry_id,d.trigger_kind,d.started_at,d.finished_at,d.outcome,a.name FROM development_turns d JOIN agents a ON a.id=d.agent_id WHERE d.started_at<=?2 AND (d.finished_at IS NULL OR d.finished_at>=?1) ORDER BY d.started_at DESC LIMIT 2000")?;
             let observations=query.query_map([since,now],|r|Ok(json!({"agentId":r.get::<_,String>(0)?,"sourceContextEntryId":r.get::<_,i64>(1)?,"triggerKind":r.get::<_,String>(2)?,"startedAt":r.get::<_,f64>(3)?,"finishedAt":r.get::<_,Option<f64>>(4)?,"outcome":r.get::<_,Option<String>>(5)?,"sourceTitle":r.get::<_,String>(6)?})))?.collect::<std::result::Result<Vec<_>,_>>()?;
             Ok(json!({"available":true,"observations":observations}))
         })?;
@@ -517,11 +538,14 @@ impl Store {
                 .entry(agent.clone())
                 .or_insert_with(|| sessions.get(&agent).map(|s| runtime(s)).unwrap_or_default())
                 .clone();
+            let owner_runtime = self.development_runtime(&agent, owner_runtime, start, notified)?;
+            let focus_runtime =
+                self.development_runtime(&focus_id, focus_runtime.clone(), start, notified)?;
             let owner = clipped(&owner_runtime.turns, start, evidence_at);
             let focus = clipped(&focus_runtime.turns, start, evidence_at);
             let segments = partition(start, evidence_at, &owner, &focus);
             let title = outcome.split('-').collect::<Vec<_>>().join(" ");
-            let lanes=[("Outcome owner",&agent,&owner_runtime),("Focus coordinator",&focus_id,&focus_runtime)].into_iter().map(|(label,id,data)|json!({"label":label,"agentId":id,"turns":clipped(&data.turns,start,notified).into_iter().map(|(a,b,turn)|json!({"start":a,"end":b,"turnId":turn})).collect::<Vec<_>>(),"tools":clipped(&data.tools,start,notified).into_iter().map(|(a,b,name)|json!({"start":a,"end":b,"name":name})).collect::<Vec<_>>(),"runtimeAvailable":data.available,"tailOnly":data.tail_only,"excludedRecords":data.malformed,"readFailed":data.read_failed})).collect::<Vec<_>>();
+            let lanes=[("Outcome owner",&agent,&owner_runtime),("Focus coordinator",&focus_id,&focus_runtime)].into_iter().map(|(label,id,data)|json!({"label":label,"agentId":id,"turns":clipped(&data.turns,start,notified).into_iter().map(|(a,b,turn)|json!({"start":a,"end":b,"turnId":turn})).collect::<Vec<_>>(),"tools":clipped(&data.tools,start,notified).into_iter().map(|(a,b,name)|json!({"start":a,"end":b,"name":name})).collect::<Vec<_>>(),"runtimeAvailable":data.available||data.durable_turns>0,"nativeRuntimeAvailable":data.available,"durableTurnObservations":data.durable_turns,"tailOnly":data.tail_only,"excludedRecords":data.malformed,"readFailed":data.read_failed})).collect::<Vec<_>>();
             let source_title = self.with(|c| {
                 Ok(
                     c.query_row("SELECT name FROM agents WHERE id=?1", [&agent], |r| {
@@ -532,7 +556,7 @@ impl Store {
             })?;
             profiles.push(json!({"id":notification_id,"outcome":outcome,"title":title,"qualification":qualification,"requestEntryId":request_id,"sourceAgentId":agent,"sourceTitle":source_title,"requestedAt":start,"evidenceAt":evidence_at,"notifiedAt":notified,"evidenceEntryIds":results.iter().map(|(id,_)|id).collect::<Vec<_>>(),"segments":segments,"lanes":lanes}));
         }
-        let mut response = json!({"generatedAt":now,"since":since,"requests":profiles,"omitted":omitted,"scope":"Latest 100 current structured completion outcomes published in the selected interval. Revisions are separate measurements. Unpublished and untracked requests are outside this cohort.","definitions":{"endpoint":"First retained owner result cited by the completion. This is result evidence time, not an independently observed deployment timestamp. Qualification distinguishes prepared, validated and live.","activity":"Completed native turns overlapping the request window in the owning conversation and Focus. Includes tools and waiting inside turns; unrelated work can overlap. These spans do not prove request-specific implementation effort.","gaps":"Unclassified means no matching completed turn in the retained native-log tail, not proof that nothing happened. Genuine user waits and idle time are not inferred from gaps or stale task status.","parallel":"Parallel wall time is counted once. Agent-turn totals are separate and can exceed elapsed time.","coordination":"Focus turn and tool overlap is shown separately from owner activity. Tool wall time includes execution and transport; model computation and round-trip delay cannot be separated from these logs."}});
+        let mut response = json!({"generatedAt":now,"since":since,"requests":profiles,"omitted":omitted,"scope":"Latest 100 current structured completion outcomes published in the selected interval. Revisions are separate measurements. Unpublished and untracked requests are outside this cohort.","definitions":{"endpoint":"First retained owner result cited by the completion. This is result evidence time, not an independently observed deployment timestamp. Qualification distinguishes prepared, validated and live.","activity":"Completed native and durable turn observations overlapping the request window in the owning conversation and Focus. Includes tools and waiting inside turns; unrelated work can overlap. These spans do not prove request-specific implementation effort.","gaps":"Unclassified means no matching completed turn observation in retained native logs or durable timing, not proof that nothing happened. Genuine user waits and idle time are not inferred from gaps or stale task status.","parallel":"Parallel wall time is counted once. Agent-turn totals are separate and can exceed elapsed time.","coordination":"Focus turn and tool overlap is shown separately from owner activity. Tool wall time includes execution and transport; model computation and round-trip delay cannot be separated from these logs."}});
         response["forwardTelemetry"] = forward;
         response["reconciledTraces"] = self.reconciled_development_traces(since, now)?;
         Ok(response)
