@@ -22,6 +22,7 @@ import { speak, useDictation } from "../lib/dictation";
 import { usePinnedMessages } from "../lib/pinned-messages";
 import DiffAttachment from "./DiffAttachment";
 import { TagEditor, tagChange } from "./Tags";
+import { ConditionDetails } from "./ConditionDetails";
 import { Icon, type IconName } from "./Icon";
 import { Markdown, ReviewLinks, QuoteLinks } from "./Markdown";
 import {ConversationPublication,ReviewQuoteMenus,type ReviewQuoteAction} from "./FocusContext";
@@ -1402,6 +1403,7 @@ const Message = memo(function Message({
                 <Icon name="open" size={13} />
               </button>}
             </div>
+            {entry.kind === "notice" && <ConditionDetails output={entry.output} />}
             {entry.reaction && (
               <span className="flex items-center text-mid">
                 <Icon name={entry.reaction === "down" ? "thumbDown" : "thumbUp"} size={12} />
