@@ -37,6 +37,7 @@ pub mod progress;
 pub mod source;
 pub mod store;
 pub mod tags;
+pub mod watchdog;
 
 pub use coding_agent_harness as agent;
 pub use config::{Config, Mode};

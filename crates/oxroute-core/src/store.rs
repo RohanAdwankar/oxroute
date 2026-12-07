@@ -203,7 +203,8 @@ CREATE TABLE IF NOT EXISTS active_turns (
     session_id   TEXT NOT NULL,
     turn_id      TEXT NOT NULL DEFAULT '',
     artifact_dir TEXT NOT NULL,
-    target       TEXT NOT NULL DEFAULT 'null'
+    target       TEXT NOT NULL DEFAULT 'null',
+    started_at   REAL NOT NULL DEFAULT 0
 );
 
 -- Answers produced by a side question, waiting to be folded into the main
@@ -347,6 +348,8 @@ WHERE (json_extract(f.data,'$.state')='response_needed' AND reviewed.value IS NO
     if !event_columns.iter().any(|column|column=="payload") {conn.execute("ALTER TABLE focus_turn_events ADD COLUMN payload TEXT",[])?;}
     let has_revision=conn.prepare("PRAGMA table_info(signals)")?.query_map([],|row|row.get::<_,String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?.iter().any(|column|column=="revision");
     if !has_revision {conn.execute("ALTER TABLE signals ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",[])?;}
+    let turn_columns=conn.prepare("PRAGMA table_info(active_turns)")?.query_map([],|row|row.get::<_,String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !turn_columns.iter().any(|column|column=="started_at") {conn.execute("ALTER TABLE active_turns ADD COLUMN started_at REAL NOT NULL DEFAULT 0",[])?;}
     Store::refresh_response_context(conn)?;
     Store::refresh_response_policy(conn)?;
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM kv WHERE key='slack-thread-recovery')",[],|row|row.get::<_,bool>(0))? {
@@ -1138,14 +1141,15 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             tx.execute(
                 "INSERT OR REPLACE INTO active_turns
-                 (agent_id, session_id, turn_id, artifact_dir, target)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (agent_id, session_id, turn_id, artifact_dir, target, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     turn.agent_id,
                     turn.session_id,
                     turn.turn_id,
                     turn.artifact_dir.to_string_lossy(),
                     serde_json::to_string(&turn.target)?,
+                    crate::model::now(),
                 ],
             )?;
             tx.execute("DELETE FROM kv WHERE key GLOB 'fork-admission:*' AND json_extract(value,'$.agent')=?1 AND json_extract(value,'$.stage')='starting'", [&turn.agent_id])?;
@@ -1190,6 +1194,15 @@ impl Store {
                 });
             }
             Ok(turns)
+        })
+    }
+
+    /// When each running turn began; zero for a turn saved before this was recorded.
+    pub fn turn_starts(&self) -> Result<Vec<(String, f64)>> {
+        self.read(|c| {
+            let mut stmt = c.prepare("SELECT agent_id, started_at FROM active_turns")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows)
         })
     }
 

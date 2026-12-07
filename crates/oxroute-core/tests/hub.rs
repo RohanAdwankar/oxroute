@@ -533,6 +533,8 @@ async fn build(mode: Mode, options: Harnessed) -> World {
             ),
         ]),
         stall_timeout: 600.0,
+        watchdog_turn_timeout: 1800.0,
+        watchdog_quiet_timeout: 1200.0,
         min_free_bytes: 0,
         slack_app_token: None,
         slack_bot_token: None,
@@ -4909,4 +4911,33 @@ async fn focus_projects_connector_outputs_on_every_turn_origin() {
                 && text.contains("semantic scalars")), "Missing projection guidance for {origin}");
         assert!(settle(|| w.hub.store.agent(&focus.id).unwrap().unwrap().status != AgentStatus::Working).await);
     }
+}
+
+#[tokio::test]
+async fn watchdog_prompts_focus_once_per_stall_and_exempts_focus_and_stopped_sessions() {
+    let w = world(Mode::Ask, false).await;
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    let start = now();
+    let running = |agent: &Agent| {
+        w.hub.store.add_entry(&agent.id, start, EntryKind::Said, "Waiting on the build", "", "").unwrap();
+        w.hub.store.save_active_turn(&ActiveTurn { agent_id: agent.id.clone(), session_id: String::new(), turn_id: "t".into(), artifact_dir: PathBuf::from("/tmp/watchdog-test").join(&agent.id), target: None }).unwrap();
+    };
+    let working = || { let mut agent = w.hub.create_agent(None).unwrap(); agent.status = AgentStatus::Working; agent };
+    let slow = working();
+    let mut stopped = working();
+    stopped.stall_reason = Some("stopped".into());
+    for agent in [&slow, &stopped] { w.hub.store.save_agent(agent).unwrap(); }
+    for agent in [&slow, &stopped, &focus] { running(agent); }
+    let prompts = || w.hub.store.timeline(&focus.id, 100).unwrap().into_iter().filter(|e| e.text.contains("Session check-in prompt")).collect::<Vec<_>>();
+    w.hub.sweep_watchdog(start + 600.0).await.unwrap();
+    assert!(prompts().is_empty(), "ten quiet minutes is under both limits");
+    w.hub.sweep_watchdog(start + 45.0 * 60.0).await.unwrap();
+    w.hub.sweep_watchdog(start + 50.0 * 60.0).await.unwrap();
+    let sent = prompts();
+    assert_eq!(sent.len(), 1, "one prompt covers both conditions and is not repeated; Focus and the stopped session are exempt");
+    assert!(sent[0].text.contains(&slow.id) && !sent[0].text.contains(&stopped.id));
+    assert!(sent[0].text.contains("not a verdict that it is stuck"));
+    w.hub.store.add_entry(&slow.id, start + 60.0 * 60.0, EntryKind::Said, "Still going", "", "").unwrap();
+    w.hub.sweep_watchdog(start + 100.0 * 60.0).await.unwrap();
+    assert_eq!(prompts().len(), 2, "a stall after new progress is reported again");
 }

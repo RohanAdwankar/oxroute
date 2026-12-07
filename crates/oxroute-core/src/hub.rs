@@ -774,6 +774,7 @@ impl Hub {
                 }
                 if let Err(error)=self.dispatch_review_feedback().await { tracing::warn!(%error,"Review feedback delivery failed"); }
                 if let Err(error)=self.sweep_focus(at).await { tracing::warn!(%error,"Focus sweep failed"); }
+                if let Err(error)=self.sweep_watchdog(at).await { tracing::warn!(%error,"Watchdog sweep failed"); }
                 self.hand_out_open_work().await;
                 self.refresh_dashboard().await;
             }

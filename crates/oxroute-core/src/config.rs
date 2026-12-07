@@ -123,6 +123,8 @@ struct FilePaths {
 #[serde(deny_unknown_fields)]
 struct FileLimits {
     stall_timeout: Option<f64>,
+    watchdog_turn_timeout: Option<f64>,
+    watchdog_quiet_timeout: Option<f64>,
     min_free_bytes: Option<u64>,
 }
 
@@ -174,6 +176,10 @@ pub struct Config {
     pub models: BTreeMap<String, Choice>,
     /// Silence for this long means something is wrong.
     pub stall_timeout: f64,
+    /// A turn running this long prompts a check-in from the watchdog.
+    pub watchdog_turn_timeout: f64,
+    /// A running turn with nothing new on its timeline this long prompts one too.
+    pub watchdog_quiet_timeout: f64,
     /// Below this much free disk, refuse new work rather than running out of
     /// space halfway through a write.
     pub min_free_bytes: u64,
@@ -427,6 +433,14 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .or(file.limits.stall_timeout)
                 .unwrap_or(600.0),
+            watchdog_turn_timeout: from_env(&["OXROUTE_WATCHDOG_TURN_TIMEOUT"])
+                .and_then(|v| v.parse().ok())
+                .or(file.limits.watchdog_turn_timeout)
+                .unwrap_or(1800.0),
+            watchdog_quiet_timeout: from_env(&["OXROUTE_WATCHDOG_QUIET_TIMEOUT"])
+                .and_then(|v| v.parse().ok())
+                .or(file.limits.watchdog_quiet_timeout)
+                .unwrap_or(1200.0),
             min_free_bytes: from_env(&["OXROUTE_MIN_FREE_BYTES"])
                 .and_then(|v| v.parse().ok())
                 .or(file.limits.min_free_bytes)
