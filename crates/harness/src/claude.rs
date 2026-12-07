@@ -470,9 +470,17 @@ fn preview_session(root: &Path, session: &str, limit: usize) -> Result<Vec<Conve
     Ok(lines.into_iter().rev().take(limit).collect::<Vec<_>>().into_iter().rev().collect())
 }
 
+/// The CLI fills the slot of a turn it cut short with a placeholder reply that
+/// no model produced, which it marks only by reporting no tokens in or out.
+fn no_tokens(usage: Option<&Value>) -> bool {
+    let count = |key: &str| usage.and_then(|usage| usage.get(key)).and_then(Value::as_u64);
+    count("input_tokens") == Some(0) && count("output_tokens") == Some(0)
+}
+
 /// One frame from the CLI, in oxroute's vocabulary.
 fn translate(events: &broadcast::Sender<HarnessEvent>, session: &str, message: &Value) {
     match message.get("type").and_then(Value::as_str) {
+        Some("assistant") if no_tokens(message.pointer("/message/usage")) => {}
         Some("assistant") => {
             let blocks = message.pointer("/message/content").and_then(Value::as_array);
             for block in blocks.into_iter().flatten() {
@@ -535,7 +543,7 @@ fn translate(events: &broadcast::Sender<HarnessEvent>, session: &str, message: &
             // `result` carries the answer verbatim, which is the only frame
             // the CLI marks as final.
             if let Some(text) = message.get("result").and_then(Value::as_str) {
-                if !text.trim().is_empty() {
+                if !text.trim().is_empty() && !no_tokens(message.get("usage")) {
                     let _ = events.send(HarnessEvent::Message {
                         session: session.to_string(),
                         text: text.trim().to_string(),
@@ -709,6 +717,22 @@ printf '%s' '{"structured_output":{"decision":"finished"}}'
             received.try_recv().unwrap(),
             HarnessEvent::TurnFinished { status, .. } if status == "completed"
         ));
+    }
+
+    #[test]
+    fn replies_that_used_no_tokens_are_not_shown_but_the_turn_still_ends() {
+        for text in ["Nothing to add.", "Placeholder"] {
+            let events = broadcast::channel(16).0;
+            let mut received = events.subscribe();
+            let usage = json!({ "input_tokens": 0, "output_tokens": 0 });
+            translate(&events, "s1", &json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }], "usage": usage } }));
+            translate(&events, "s1", &json!({ "type": "result", "subtype": "success", "result": text, "usage": usage }));
+            assert!(matches!(received.try_recv().unwrap(), HarnessEvent::TurnFinished { .. }), "only the end of the turn is reported");
+            assert!(received.try_recv().is_err());
+            let real = json!({ "input_tokens": 3, "output_tokens": 9 });
+            translate(&events, "s1", &json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": text }], "usage": real } }));
+            assert!(matches!(received.try_recv().unwrap(), HarnessEvent::Message { text: shown, .. } if shown == text));
+        }
     }
 
     #[test]
