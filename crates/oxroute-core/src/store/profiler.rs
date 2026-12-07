@@ -294,7 +294,8 @@ impl Store {
                 return Ok(Vec::new());
             }
             let mut query = c.prepare("SELECT started_at,finished_at,artifact_dir FROM development_turns WHERE agent_id=?1 AND started_at<?3 AND finished_at>?2 AND finished_at>=started_at ORDER BY started_at")?;
-            Ok(query.query_map(params![agent,start,end], |r| Ok((r.get::<_, f64>(0)?,r.get::<_, f64>(1)?,r.get::<_, String>(2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?)
+            let turns = query.query_map(params![agent,start,end], |r| Ok((r.get::<_, f64>(0)?,r.get::<_, f64>(1)?,r.get::<_, String>(2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+            Ok(turns)
         })?;
         native.durable_turns = recorded.len();
         native.turns.extend(recorded);
