@@ -173,19 +173,13 @@ impl Terminals {
             );
         }
         for options in [
-            ["set-option", "status", "off"],
-            ["set-window-option", "window-size", "manual"],
+            &["set-option", "-s", "escape-time", "10"][..],
+            &["set-option", "-t", id, "status", "off"],
+            &["set-window-option", "-t", id, "window-size", "manual"],
         ] {
             let configured = std::process::Command::new("tmux")
-                .args([
-                    "-L",
-                    &self.socket,
-                    options[0],
-                    "-t",
-                    id,
-                    options[1],
-                    options[2],
-                ])
+                .args(["-L", &self.socket])
+                .args(options)
                 .output()?;
             anyhow::ensure!(
                 configured.status.success(),
