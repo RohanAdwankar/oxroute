@@ -16,6 +16,7 @@ mod git;
 mod documents;
 mod presentation;
 mod merge_watch;
+mod mcp;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -221,6 +222,13 @@ async fn serve() -> Result<()> {
         });
     }
     merge_watch::start(hub.clone());
+    // The public connector endpoint exists only when a token is configured.
+    if let Ok(token) = std::env::var("OXROUTE_MCP_TOKEN") {
+        let mcp_listen = std::env::var("OXROUTE_MCP_LISTEN").unwrap_or_else(|_| "127.0.0.1:8788".into());
+        let focus = hub.ensure_focus_agent().await?.id;
+        let api = format!("http://{listen}");
+        tokio::spawn(async move {if let Err(error) = mcp::serve(mcp_listen, token, api, focus).await {tracing::error!(%error, "mcp endpoint stopped");}});
+    }
 
     let (agent_routes, _) = agent_api();
     let (browser_routes, browsers) = browser::routes(hub.clone())?;
