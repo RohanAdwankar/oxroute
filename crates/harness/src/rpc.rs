@@ -23,13 +23,18 @@ use tokio_tungstenite::{connect_async_with_config, tungstenite::{protocol::WebSo
 const NESTING: &[&str] = &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_SANDBOX"];
 
 /// Secrets that belong to oxroute and have no business in a child's
-/// environment, where a model could read them back out.
-const WITHHELD: &[&str] = &[
-    "SLACK_APP_TOKEN",
-    "SLACK_BOT_TOKEN",
-    "OXROUTE_SLACK_APP_TOKEN",
-    "OXROUTE_SLACK_BOT_TOKEN",
-];
+/// environment, where a model could read them back out. Besides these two,
+/// anything oxroute names for its own connectors or credentials is held back;
+/// `OXROUTE_URL` and `OXROUTE_AGENT_ID`, which agents use, are not.
+const WITHHELD: &[&str] = &["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"];
+
+fn withheld(name: &str) -> bool {
+    WITHHELD.contains(&name)
+        || name.strip_prefix("OXROUTE_").is_some_and(|rest| {
+            ["SLACK_", "GMAIL_", "MCP_"].iter().any(|prefix| rest.starts_with(prefix))
+                || ["TOKEN", "SECRET", "PASSWORD", "KEY"].iter().any(|word| rest.contains(word))
+        })
+}
 
 pub struct JsonChild {
     child: Child,
@@ -128,7 +133,7 @@ impl JsonChild {
         if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
             command.current_dir(dir);
         }
-        for name in NESTING.iter().chain(WITHHELD) {
+        for name in NESTING.iter().map(|name| name.to_string()).chain(std::env::vars().map(|(name, _)| name).filter(|name| withheld(name))) {
             command.env_remove(name);
         }
 
@@ -207,13 +212,27 @@ impl JsonChild {
 /// taken out. Exposed for callers that build a command themselves.
 pub fn child_env() -> Vec<(String, String)> {
     std::env::vars()
-        .filter(|(k, _)| !NESTING.contains(&k.as_str()) && !WITHHELD.contains(&k.as_str()))
+        .filter(|(k, _)| !NESTING.contains(&k.as_str()) && !withheld(k))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn a_child_loses_oxroute_credentials_and_keeps_the_rest() {
+        let held = ["OXROUTE_MCP_TOKEN", "OXROUTE_SLACK_APP_TOKEN", "OXROUTE_SLACK_ANYTHING", "OXROUTE_GMAIL_TOKEN_FILE", "OXROUTE_NEW_CONNECTOR_SECRET", "SLACK_BOT_TOKEN"];
+        let kept = ["OXROUTE_URL", "OXROUTE_AGENT_ID", "OXROUTE_LOG", "UNRELATED_SETTING"];
+        for name in held.iter().chain(&kept) { unsafe { std::env::set_var(name, "present") }; }
+        let names = held.iter().chain(&kept).map(|name| format!("\\\"{name}\\\":\\\"${{{name}-absent}}\\\"")).collect::<Vec<_>>().join(",");
+        let script = format!("echo \"{{{names}}}\"");
+        let (_child, mut lines) = JsonChild::spawn(&["sh".into(), "-c".into(), script], None, &[("OXROUTE_SPAWN_ONLY".into(), "present".into())]).unwrap();
+        let seen = lines.recv().await.unwrap();
+        for name in held { assert_eq!(seen[name], "absent", "{name} reached the child"); }
+        for name in kept { assert_eq!(seen[name], "present", "{name} was removed"); }
+    }
 
     #[tokio::test]
     async fn socket_preserves_large_protocol_messages_and_reports_disconnects() {
