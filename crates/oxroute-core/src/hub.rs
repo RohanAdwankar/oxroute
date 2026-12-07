@@ -268,6 +268,7 @@ pub struct Hub {
     /// How far each agent has carried its own task list without being asked.
     chains: AsyncMutex<HashMap<String, Chain>>,
     task_dispatch: AsyncMutex<()>,
+    condition_events: Mutex<()>,
     conversation_links: AsyncMutex<()>,
 }
 
@@ -385,6 +386,7 @@ impl Hub {
             learning: AsyncMutex::new(HashSet::new()),
             chains: AsyncMutex::new(HashMap::new()),
             task_dispatch: AsyncMutex::new(()),
+            condition_events: Mutex::new(()),
             conversation_links: AsyncMutex::new(()),
         })
     }
