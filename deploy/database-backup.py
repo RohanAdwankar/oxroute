@@ -3,6 +3,7 @@ from contextlib import closing
 import gzip
 import hashlib
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -13,7 +14,28 @@ HEADROOM = 1024**3
 CHUNK = 8 * 1024**2
 
 
+def check_volume(path):
+    expected = os.environ.get('OXROUTE_BACKUP_DEVICE')
+    if expected is not None and path.stat().st_dev != int(expected):
+        raise RuntimeError('Backup destination filesystem changed')
+
+
+def select_root(candidates):
+    requested = os.environ.get('OXROUTE_BACKUP_ROOT')
+    if requested is not None:
+        if not requested:
+            raise RuntimeError('Backup destination is empty')
+        root = Path(requested).expanduser().resolve(strict=True)
+        if not root.is_dir():
+            raise RuntimeError('Backup destination is not a directory')
+    else:
+        root = max(map(Path, candidates), key=lambda path: shutil.disk_usage(path).free)
+    room(root)
+    return root
+
+
 def room(path):
+    check_volume(path)
     if shutil.disk_usage(path).free < HEADROOM:
         raise RuntimeError('Backup would consume deployment disk headroom')
 
@@ -62,6 +84,7 @@ def backup(database, archive):
 
 
 def backup_stopped(database, archive):
+    room(archive.parent)
     # The deployment caller stops writers before taking this storage-bounded image.
     with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True, timeout=0, isolation_level=None)) as saved:
         if saved.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] != 0:
@@ -74,6 +97,7 @@ def backup_stopped(database, archive):
 
 
 def restore_reviews(database, archive):
+    check_volume(archive.parent)
     # One transaction also rolls back all writes if gzip detects corruption.
     with sqlite3.connect(database) as current, gzip.open(reviews_path(archive), 'rt') as reviews:
         for line in reviews:
