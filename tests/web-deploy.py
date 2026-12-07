@@ -15,7 +15,7 @@ class FrontendActivation(unittest.TestCase):
     def test_activation_boundaries(self):
         for scenario, separate_request in product(("success", "backend-change", "frontend-failure", "handoff-failure", "metadata-failure"), (False, True)):
             with self.subTest(scenario=scenario, separate_request=separate_request), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
+                root = Path(directory).resolve()
                 state = root / ".local/state/oxroute"
                 share = root / ".local/share/oxroute"
                 release = root / "release"
