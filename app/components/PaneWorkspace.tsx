@@ -11,11 +11,11 @@ import { useMenuViewport } from "../lib/use-menu-viewport";
 
 type Split = { path: string; axis: "row" | "column"; side: "first" | "second" };
 
-export function AgentPicker({ agents, selected, onSelect, onTerminal, onFollowTerminal, onBrowser, anchor, onClose }: { anchor: DOMRect | null; onClose: () => void; agents: Pick<Agent, "id" | "name">[]; selected: string[]; onSelect: (ids: string[]) => void; onTerminal?: () => void; onFollowTerminal?: () => void; onBrowser?: () => void }) {
+export function AgentPicker({ agents, selected, onSelect, onTerminal, onFollowTerminal, onBrowser, anchor, onClose, trigger }: { trigger: () => HTMLElement | null; anchor: DOMRect | null; onClose: () => void; agents: Pick<Agent, "id" | "name">[]; selected: string[]; onSelect: (ids: string[]) => void; onTerminal?: () => void; onFollowTerminal?: () => void; onBrowser?: () => void }) {
   const [filter, setFilter] = useState("");
   const menu = useRef<HTMLDivElement>(null);
   const filterInput = useRef<HTMLInputElement>(null);
-  useMenuViewport(menu, anchor);
+  useMenuViewport(menu, anchor, trigger, "right");
   useEffect(() => { if (anchor) filterInput.current?.focus(); }, [anchor]);
   useEffect(() => {
     if (!anchor) return;

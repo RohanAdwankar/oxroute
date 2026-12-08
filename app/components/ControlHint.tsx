@@ -1,6 +1,6 @@
 "use client";
 
-import { cloneElement, useId, useRef, useState, type ReactElement } from "react";
+import { cloneElement, useCallback, useId, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useMenuViewport } from "../lib/use-menu-viewport";
 
@@ -9,7 +9,8 @@ export function ControlHint({ text, children, disabled = false }: { text: string
   const root = useRef<HTMLSpanElement>(null);
   const hint = useRef<HTMLSpanElement>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
-  useMenuViewport(hint, !disabled && anchor);
+  const control = useCallback(() => root.current, []);
+  useMenuViewport(hint, !disabled && anchor, control);
   const show = () => setAnchor(root.current!.getBoundingClientRect());
   return <span ref={root} className="inline-flex shrink-0" onMouseEnter={show}
     onMouseLeave={() => { if (!root.current?.contains(document.activeElement)) setAnchor(null); }}

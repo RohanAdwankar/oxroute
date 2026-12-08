@@ -1381,10 +1381,8 @@ export default function Home() {
     );
   }
 
-  const closePanePicker = () => {
-    setPaneAnchor(null);
-    (paneTrigger.current?.isConnected ? paneTrigger.current : document.querySelector<HTMLButtonElement>('[aria-label="Add panes"]'))?.focus();
-  };
+  const paneControl = () => paneTrigger.current?.isConnected ? paneTrigger.current : document.querySelector<HTMLButtonElement>('[aria-label="Add panes"]');
+  const closePanePicker = () => { setPaneAnchor(null); paneControl()?.focus(); };
   const paneActions = <ControlHint text="Add panes" disabled={!!paneAnchor}><button type="button" aria-label="Add panes" aria-controls="visible-pane-picker" aria-expanded={!!paneAnchor} className="group relative flex h-[var(--cell)] w-[var(--cell)] shrink-0 cursor-pointer items-center justify-center border-r border-rule text-faint hover:text-ink" onClick={event => {
     paneTrigger.current = event.currentTarget;
     const anchor = event.currentTarget.getBoundingClientRect();
@@ -1400,7 +1398,7 @@ export default function Home() {
     <DecisionReferences.Provider value={decisionReferences}><EmbeddedReviews.Provider value={embeddedReviews}>
     <main className="flex h-full flex-col">
       <FrontendVersion />
-      <AgentPicker anchor={paneAnchor} onClose={closePanePicker} agents={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} selected={panes} onSelect={choosePanes} onBrowser={snapshot.agents.some(agent => agent.id === open) ? () => {
+      <AgentPicker trigger={paneControl} anchor={paneAnchor} onClose={closePanePicker} agents={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} selected={panes} onSelect={choosePanes} onBrowser={snapshot.agents.some(agent => agent.id === open) ? () => {
           void browserApi<BrowserInfo>("", { agentId: open }).then(browser => {
             setBrowsers(current => [...current.filter(item => item.id !== browser.id), browser]);
             choosePanes([...new Set([...panes, browser.id])]);
