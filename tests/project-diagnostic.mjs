@@ -116,3 +116,31 @@ for(const rendered of [false,true]) {
  assert.equal(emitted.length,1);
  assert.deepEqual(JSON.parse(emitted[0]),payload);
 }
+
+// Discovery never copies catalog descriptions; schema probes select fixed fields.
+const discoveryGuide=await readFile(new URL('../scripts/diagnostic-output.md',import.meta.url),'utf8');
+const example=marker=>discoveryGuide.split('<!-- '+marker+' -->\n```js\n')[1].split('\n```')[0];
+const discoveryRecipe=example('discovery-names-example'),contractRecipe=example('discovery-contract-example'),schemaRecipe=example('schema-shape-example');
+const catalog=Array.from({length:30},(_,index)=>({name:'operation-'+index,description:'private-contract'.repeat(2000)}));
+const invoke=(code,bindings)=>{const emitted=[];runInNewContext(code,{describe,projectDiagnostic,...bindings,text:value=>emitted.push(value)});assert.equal(emitted.length,1);return JSON.parse(emitted[0]);};
+const discovered=invoke(discoveryRecipe,{catalog,matches:()=>true});
+assert.equal(discovered.count,30);assert.equal(discovered.names.length,8);assert.deepEqual(Object.keys(discovered),['count','names']);
+assert.ok(!JSON.stringify(discovered).includes('private-contract'));
+const selectedCatalog=catalog.map((tool,index)=>({...tool,description:index===12?'Selected operation contract':tool.description}));
+assert.deepEqual(invoke(contractRecipe,{catalog:selectedCatalog,selectedName:'operation-12'}),{name:'operation-12',contract:'Selected operation contract'});
+const withheld=[];assert.throws(()=>runInNewContext(contractRecipe,{catalog,selectedName:'operation-12',describe,projectDiagnostic,text:value=>withheld.push(value)}));assert.deepEqual(withheld,[]);
+for(const value of [null,4,'schema'.repeat(2000),[],{type:'object',properties:{'record-1':{},'record-2':{}},required:['field'],items:{}}]) {
+ const probed=invoke(schemaRecipe,{schema:value});
+ assert.ok(Object.keys(probed).every(key=>['schema','type','properties','required','items'].includes(key)));
+ assert.ok(!JSON.stringify(probed).includes('record-1'));
+ if(typeof value==='string')assert.deepEqual(probed,{schema:{type:'string',length:value.length}});
+}
+const combined=[{names:['one'],contract:'x'.repeat(60)},{schema:{type:'string',length:10}}];
+for(const block of combined)assert.ok(projectDiagnostic(block,value=>value,{bytes:100,items:10}));
+assert.throws(()=>projectDiagnostic(combined,value=>value,{bytes:100,items:10}));
+
+for(const malformed of [null,'catalog'.repeat(2000),{dynamic:'record'},[null],[{name:4}]]) {
+ const result=invoke(discoveryRecipe,{catalog:malformed,matches:()=>true});
+ assert.ok(Buffer.byteLength(JSON.stringify(result))<=1500);
+ assert.ok(!JSON.stringify(result).includes('dynamic'));
+}
