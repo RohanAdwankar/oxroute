@@ -6,32 +6,38 @@ import { carriesPane } from "../lib/pane-transfer";
 import { isTyping } from "../lib/keys";
 import type { Agent } from "../lib/types";
 import { Icon } from "./Icon";
+import { createPortal } from "react-dom";
+import { useMenuViewport } from "../lib/use-menu-viewport";
 
 type Split = { path: string; axis: "row" | "column"; side: "first" | "second" };
 
-export function AgentPicker({ agents, selected, onSelect, onTerminal, onFollowTerminal, onBrowser }: { agents: Pick<Agent, "id" | "name">[]; selected: string[]; onSelect: (ids: string[]) => void; onTerminal?: () => void; onFollowTerminal?: () => void; onBrowser?: () => void }) {
+export function AgentPicker({ agents, selected, onSelect, onTerminal, onFollowTerminal, onBrowser, anchor, onClose }: { anchor: DOMRect | null; onClose: () => void; agents: Pick<Agent, "id" | "name">[]; selected: string[]; onSelect: (ids: string[]) => void; onTerminal?: () => void; onFollowTerminal?: () => void; onBrowser?: () => void }) {
   const [filter, setFilter] = useState("");
-  const [open, setOpen] = useState(false);
-  const picker = useRef<HTMLDetailsElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const filterInput = useRef<HTMLInputElement>(null);
+  useMenuViewport(menu, anchor);
+  useEffect(() => { if (anchor) filterInput.current?.focus(); }, [anchor]);
   useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: PointerEvent) => { if (!picker.current?.contains(event.target as Node)) picker.current!.open = false; };
+    if (!anchor) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node) && !(event.target as Element).closest?.('[aria-label="Add panes"]')) onClose();
+    };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); } };
     document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [open]);
-  return <details ref={picker} className="relative z-40" onToggle={event => setOpen(event.currentTarget.open)} onKeyDown={event => { if (event.key === "Escape") event.currentTarget.open = false; }}>
-    <summary aria-label="Choose visible agents" title="Choose visible agents" className="flex h-[var(--cell)] w-[var(--cell)] cursor-pointer list-none items-center justify-center border-r border-rule text-faint hover:text-ink"><Icon name="split" size={14} /></summary>
-    {open && <div role="group" aria-label="Visible agents" className="absolute left-0 top-full w-64 bg-card p-2 shadow-md">
-      <input aria-label="Filter agents" placeholder="Filter agents" value={filter} onChange={event => setFilter(event.target.value)} className="mb-1 w-full bg-band px-2 py-1 text-[12px] outline-none" />
+    document.addEventListener("keydown", escape, true);
+    return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", escape, true); };
+  }, [anchor, onClose]);
+  if (!anchor) return null;
+  return createPortal(<div ref={menu} id="visible-pane-picker" role="group" aria-label="Visible agents" className="fixed z-[100] w-64 max-w-[calc(100vw-1rem)] bg-card p-2 shadow-md" style={{left: anchor.right - 256, top: anchor.bottom}}>
+      <input ref={filterInput} aria-label="Filter agents" placeholder="Filter agents" value={filter} onChange={event => setFilter(event.target.value)} className="mb-1 w-full bg-band px-2 py-1 text-[12px] outline-none" />
       <div className="max-h-72 overflow-y-auto">{agents.filter(agent => agent.name.toLowerCase().includes(filter.toLowerCase())).map(agent => <label key={agent.id} className="flex cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band">
         <input type="checkbox" checked={selected.includes(agent.id)} onChange={event => onSelect(event.target.checked ? [...selected, agent.id] : selected.filter(id => id !== agent.id))} />
         <span className="truncate">{agent.name}</span>
       </label>)}</div>
-      {onBrowser && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { picker.current!.open = false; onBrowser(); }}>New browser</button>}
-      {onTerminal && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { picker.current!.open = false; onTerminal(); }}><Icon name="terminal" size={13} />New terminal</button>}
-      {onFollowTerminal && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { picker.current!.open = false; onFollowTerminal(); }}><Icon name="thread" size={13} />New follow terminal</button>}
-    </div>}
-  </details>;
+      {onBrowser && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { onClose(); onBrowser(); }}>New browser</button>}
+      {onTerminal && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { onClose(); onTerminal(); }}><Icon name="terminal" size={13} />New terminal</button>}
+      {onFollowTerminal && <button className="flex w-full cursor-pointer items-center gap-2 px-2 py-1 text-[12px] hover:bg-band" onClick={() => { onClose(); onFollowTerminal(); }}><Icon name="thread" size={13} />New follow terminal</button>}
+    </div>, document.body);
 }
 
 export function PaneWorkspace({ workspace, ids, revision, keyboard, onActivate, onCustomize, onClose, onDragStart, onDragEnd, onDock, onDetach, mergeTargets = [], onMerge, children }: {

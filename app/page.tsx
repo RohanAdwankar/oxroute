@@ -12,6 +12,7 @@ import { AgentPanel } from "./components/AgentPanel";
 import { BrowserPane, browserApi, type BrowserInfo } from "./components/BrowserPane";
 import { TerminalPane, terminalApi, type TerminalInfo } from "./components/TerminalPane";
 import { AgentPicker, PaneWorkspace } from "./components/PaneWorkspace";
+import { ControlHint } from "./components/ControlHint";
 import { dockPanes, paneIds, readPanes, removePane, syncPanes, writePanes, type PaneLayout } from "./lib/panes";
 import { usePaneTransfer, type PaneOffer } from "./lib/pane-transfer";
 import { Chrome } from "./components/Chrome";
@@ -155,6 +156,8 @@ export default function Home() {
   if (open && !focusOpen && !tabIds.includes(open)) setTabIds([...tabIds, open]);
   useEffect(() => { sessionStorage.setItem("oxroute.sessionTabs", JSON.stringify(tabIds)); }, [tabIds]);
   const [panes, setPanes] = useState<string[]>([]);
+  const [paneAnchor, setPaneAnchor] = useState<DOMRect | null>(null);
+  const paneTrigger = useRef<HTMLButtonElement | null>(null);
   const [paneRevision, setPaneRevision] = useState(0);
   const customPanes = useRef(false);
   const [focusEntry, setFocusEntry] = useState<number | null>(null);
@@ -1378,6 +1381,16 @@ export default function Home() {
     );
   }
 
+  const closePanePicker = () => {
+    setPaneAnchor(null);
+    (paneTrigger.current?.isConnected ? paneTrigger.current : document.querySelector<HTMLButtonElement>('[aria-label="Add panes"]'))?.focus();
+  };
+  const paneActions = <ControlHint text="Add panes" disabled={!!paneAnchor}><button type="button" aria-label="Add panes" aria-controls="visible-pane-picker" aria-expanded={!!paneAnchor} className="group relative flex h-[var(--cell)] w-[var(--cell)] shrink-0 cursor-pointer items-center justify-center border-r border-rule text-faint hover:text-ink" onClick={event => {
+    paneTrigger.current = event.currentTarget;
+    const anchor = event.currentTarget.getBoundingClientRect();
+    setPaneAnchor(current => current ? null : anchor);
+  }}><Icon name="plus" size={14} /></button></ControlHint>;
+
   return (
     <ConversationNavigation.Provider value={openConversation}><ArtifactRoot.Provider value={snapshot.artifactRoot}>
     <TaskLinks.Provider value={taskLinks}>
@@ -1387,6 +1400,23 @@ export default function Home() {
     <DecisionReferences.Provider value={decisionReferences}><EmbeddedReviews.Provider value={embeddedReviews}>
     <main className="flex h-full flex-col">
       <FrontendVersion />
+      <AgentPicker anchor={paneAnchor} onClose={closePanePicker} agents={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} selected={panes} onSelect={choosePanes} onBrowser={snapshot.agents.some(agent => agent.id === open) ? () => {
+          void browserApi<BrowserInfo>("", { agentId: open }).then(browser => {
+            setBrowsers(current => [...current.filter(item => item.id !== browser.id), browser]);
+            choosePanes([...new Set([...panes, browser.id])]);
+          }).catch(complain);
+        } : undefined} onFollowTerminal={snapshot.agents.some(agent => agent.id === open) ? () => {
+          void terminalApi<{ terminal: TerminalInfo }>("", { agentId: open, follow: true }).then(({ terminal }) => {
+            setTerminals(current => [...current, terminal]);
+            choosePanes([...panes, terminal.id]);
+          }).catch(complain);
+        } : undefined} onTerminal={() => {
+          void terminalApi<{ terminal: TerminalInfo; controller: string }>("", {}).then(({ terminal, controller }) => {
+            localStorage.setItem(`oxroute.terminal.${terminal.id}`, controller);
+            setTerminals(current => [...current, terminal]);
+            choosePanes([...panes, terminal.id]);
+          }).catch(complain);
+        }} />
       {archiving && <ArchiveAgent agent={archiving} tasks={snapshot.tasks.filter(task => task.agentId === archiving.id)} error={archiveError} onCancel={() => setArchiving(null)} onArchive={completeTasks => archiveAgent(archiving, true, completeTasks)} />}
       {help && <Help onClose={() => setHelp(false)} />}
       {settings && (
@@ -1439,23 +1469,7 @@ export default function Home() {
             if (open === id) showAgent(visible[index + 1] ?? visible[index - 1] ?? null);
           }} onDragStart={(event, id) => transfer.start(event, id, tabLayout(id))} onDragEnd={transfer.end}
           onDrop={event => transfer.drop(event, { kind: "tab" })} onDetach={id => transfer.detach(id, tabLayout(id))} />}
-        panes={<AgentPicker agents={[...snapshot.agents, ...snapshot.archived, ...terminals, ...browsers]} selected={panes} onSelect={choosePanes} onBrowser={snapshot.agents.some(agent => agent.id === open) ? () => {
-          void browserApi<BrowserInfo>("", { agentId: open }).then(browser => {
-            setBrowsers(current => [...current.filter(item => item.id !== browser.id), browser]);
-            choosePanes([...new Set([...panes, browser.id])]);
-          }).catch(complain);
-        } : undefined} onFollowTerminal={snapshot.agents.some(agent => agent.id === open) ? () => {
-          void terminalApi<{ terminal: TerminalInfo }>("", { agentId: open, follow: true }).then(({ terminal }) => {
-            setTerminals(current => [...current, terminal]);
-            choosePanes([...panes, terminal.id]);
-          }).catch(complain);
-        } : undefined} onTerminal={() => {
-          void terminalApi<{ terminal: TerminalInfo; controller: string }>("", {}).then(({ terminal, controller }) => {
-            localStorage.setItem(`oxroute.terminal.${terminal.id}`, controller);
-            setTerminals(current => [...current, terminal]);
-            choosePanes([...panes, terminal.id]);
-          }).catch(complain);
-        }} />}
+
         snapshot={snapshot}
         notice={notice}
         onMode={(mode: Mode) => {if (mode !== snapshot.mode) setting(() => api.setMode(mode));}}
@@ -1554,15 +1568,16 @@ export default function Home() {
         ) : null}
 
         {focusOpen&&(!focusAgentId||!open) ? <section aria-label="Focus" className="min-w-0 flex-1 px-[var(--pane-x)] py-6 text-[13px] text-faint">
+          {paneActions}
           {focusError?<><p role="alert">{focusError}</p><button type="button" aria-label="Retry Focus" title="Retry Focus" className="mt-3 cursor-pointer" onClick={()=>setFocusRetry(value=>value+1)}><Icon name="refresh"/></button></>:<p role="status">Opening Focus…</p>}
-        </section> : focusOpen&&decisionId&&decisionItems.length ? <FocusDecisionDeck items={decisionItems} selected={decisionId} onSelect={chooseDecision} onReply={replyToDecision}/> : open ? (
+        </section> : focusOpen&&decisionId&&decisionItems.length ? <FocusDecisionDeck paneActions={paneActions} items={decisionItems} selected={decisionId} onSelect={chooseDecision} onReply={replyToDecision}/> : open ? (
           <PaneWorkspace key={open} workspace={open} ids={panes} revision={paneRevision}
             onDragStart={(event, id) => transfer.start(event, open, id, tabLayout(open))} onDragEnd={transfer.end}
             onDock={(event, id, edge) => transfer.drop(event, { kind: "pane", id, edge })} onDetach={id => transfer.detach(open, id, tabLayout(open))}
             mergeTargets={[...snapshot.agents, ...snapshot.archived]} onMerge={(source, target, archive) => void mergeInto(source, target, archive)} keyboard={vim && focus === "fleet" && !selected} onActivate={() => setFocus("fleet")} onCustomize={() => { customPanes.current = true; }} onClose={id => focusOpen?showAgent(null):choosePanes(panes.filter(pane => pane !== id))}>
             {(id, index, paneHandle) => {
-              if (id.startsWith("browser_")) return <BrowserPane id={id} handle={paneHandle} onEnd={() => { setBrowsers(current => current.filter(browser => browser.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
-              if (id.startsWith("terminal_")) return <TerminalPane id={id} handle={paneHandle} agents={[...snapshot.agents, ...snapshot.archived]} onEnd={() => { setTerminals(current => current.filter(terminal => terminal.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
+              if (id.startsWith("browser_")) return <BrowserPane id={id} handle={paneHandle} paneActions={paneActions} onEnd={() => { setBrowsers(current => current.filter(browser => browser.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
+              if (id.startsWith("terminal_")) return <TerminalPane id={id} handle={paneHandle} paneActions={paneActions} agents={[...snapshot.agents, ...snapshot.archived]} onEnd={() => { setTerminals(current => current.filter(terminal => terminal.id !== id)); choosePanes(panes.filter(pane => pane !== id)); }} />;
               const agent = [...snapshot.agents, ...snapshot.archived].find((agent) => agent.id === id);
               const view = details[id] ?? (agent ? {
                 agent,
@@ -1636,6 +1651,7 @@ export default function Home() {
                       models={snapshot.models}
                       onModel={(model) => void run(() => api.setModel(id, model))}
                       onInterrupt={() => void run(() => api.interrupt(id))}
+                      paneActions={paneActions}
                       onFork={() => void forkBeside(index, id)}
                       onForkBeside={() => void forkOut(id)}
                       onMerge={
@@ -1674,6 +1690,7 @@ export default function Home() {
                     {!activeBoard && <option value="">Choose board</option>}
                     {snapshot.boards.map((board) => <option key={board.id} value={board.id}>{board.name}</option>)}
                   </select>
+                  {paneActions}
                   <button type="button" disabled={busy} className="cursor-pointer text-[13px] text-mid hover:text-ink" onClick={() => void run(async () => {
                     const board = await api.createBoard({});
                     showBoard(board.id);
@@ -1695,7 +1712,7 @@ export default function Home() {
               /> : <p className="px-[var(--pane-x)] py-6 text-[13px] text-faint">Create a board to arrange sessions by tags.</p>}
               </>
             ) : (
-              <Fleet key={showArchived?"archived":"home"}
+              <Fleet key={showArchived?"archived":"home"} paneActions={paneActions}
                 renderActions={agent=><HomeActions agent={agent} nextActions={snapshot.nextActionSuggestions?homeAdvice.suggestions.find(item=>item.agent.id===agent.id&&item.agent.updatedAt===agent.updatedAt)?.nextActions:undefined} tasks={taskItems.filter(task=>task.agentId===agent.id)} busy={id=>id in savingTasks} onSent={()=>{setHomeRevision(value=>value+1);reload();}} onTask={taskLinks.open} onApprove={approveFocusTask} onCorrect={correctTask}/>}
                 onArchive={requestArchive}
                 agents={(showArchived ? snapshot.archived : snapshot.agents).filter(agent=>agent.id!==snapshot.focusAgentId)}

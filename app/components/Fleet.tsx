@@ -42,6 +42,7 @@ export function Fleet({
   onDiscard,
   busy,
   renderActions,
+  paneActions,
   onArchive,
 }: {
   agents: Agent[];
@@ -63,6 +64,7 @@ export function Fleet({
   onDiscard: () => void;
   busy: boolean;
   renderActions?: (agent: Agent) => ReactNode;
+  paneActions?: ReactNode;
   onArchive?: (agent: Agent, archived: boolean) => void;
 }) {
   // Which model a new agent gets. It also picks the harness, since a model
@@ -127,6 +129,7 @@ export function Fleet({
             </button>
           </>
         )}
+        {paneActions}
       </div>
 
       {routing && ["outlook-inbox", "slack-inbox"].includes(routing.signal.source) && <div aria-label="Conversation context" className="quiet-scroll min-w-0 max-h-[35vh] shrink-0 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere] border-b border-rule px-7 py-3 text-[13px] leading-relaxed">{contextText??(context?.id===contextKey&&context.error?"":"Loading conversation…")}{context?.id===contextKey&&context.error&&<span role="alert"> {context.error} <button type="button" aria-label="Retry conversation context" title="Retry" onClick={()=>setContextRetry(value=>value+1)}><Icon name="refresh" size={14}/></button></span>}</div>}

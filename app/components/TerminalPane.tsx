@@ -13,7 +13,7 @@ export async function terminalApi<T>(path: string, body?: object, method = "POST
   if (!response.ok) throw new Error(result.error);
   return result;
 }
-export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents: Agent[]; handle: ReactNode; onEnd: () => void }) {
+export function TerminalPane({ id, agents, handle, paneActions, onEnd }: { id: string; agents: Agent[]; handle: ReactNode; paneActions?: ReactNode; onEnd: () => void }) {
   const host = useRef<HTMLDivElement>(null);
   const [info, setInfo] = useState<TerminalInfo>({ id, name: "Terminal", pending: [], granted: [] });
   const [error, setError] = useState("");
@@ -178,6 +178,7 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
   return <section data-terminal-pane={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper text-ink">
     <header data-pane-header className="flex min-h-[var(--bar)] shrink-0 items-center gap-2 border-b border-rule px-2">
       {handle}<Icon name="terminal" size={14} /><span data-pane-title className="min-w-0 flex-1 truncate text-[13px]">{info.name}</span>
+      {paneActions}
       {info.sharedShell && <button type="button" aria-label="Follow agent" aria-pressed={!!info.following} title={info.following ? "Agent priority · click for user priority" : "User priority · click to follow agent"} className={`cursor-pointer ${info.following ? "text-ink" : "text-faint hover:text-ink"}`} onClick={() => void terminalApi<TerminalInfo>(`/${id}/follow`, { controller: token(), enabled: !info.following }).then(info => { setInfo(info); setError(""); }).catch(error => setError(String(error)))}><Icon name="thread" size={14} /></button>}
       {info.granted.map(agent => <ControlHint key={agent} text={`${name(agent)} can write. Delink revokes this conversation’s access.`}>
         <button type="button" aria-label={`Delink ${name(agent)}`} className="cursor-pointer text-[12px] text-faint hover:text-ink" onClick={() => void decide(agent, false)}>Delink</button>

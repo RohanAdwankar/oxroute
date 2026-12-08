@@ -9,7 +9,7 @@ export async function browserApi<T>(path: string, body?: object, method = "POST"
   return response.json();
 }
 
-export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNode; onEnd: () => void }) {
+export function BrowserPane({ id, handle, paneActions, onEnd }: { id: string; handle: ReactNode; paneActions?: ReactNode; onEnd: () => void }) {
   const [info, setInfo] = useState<BrowserInfo>();
   const [url, setUrl] = useState("");
   const [image, setImage] = useState("");
@@ -69,6 +69,7 @@ export function BrowserPane({ id, handle, onEnd }: { id: string; handle: ReactNo
       {handle}<span data-pane-title>Browser</span>
       <span role="status" className="ml-auto text-faint">{human ? "You have control" : "Agent has control"}</span>
       <button disabled={busy || !info} onClick={() => void toggle()} className="cursor-pointer bg-band px-2 py-1 disabled:opacity-50">{human ? "Resume agent" : "Take control"}</button>
+      {paneActions}
       <button aria-label="End browser" title="End browser" className="cursor-pointer px-1 text-faint hover:text-ink" onClick={() => void browserApi(`/${id}`, { controller: controller.current }, "DELETE").then(onEnd).catch(error => setError(String(error)))}>×</button>
     </header>
     {info?.tabs && info.tabs.length > 1 && <div aria-label="Browser tabs" className="flex shrink-0 gap-1 overflow-x-auto p-1 text-[12px]">{info.tabs.map(tab => <button key={tab.id} disabled={!human} aria-pressed={tab.id === info.target} className={`max-w-48 truncate px-2 py-1 disabled:opacity-50 ${tab.id === info.target ? "bg-band" : "text-faint"}`} onClick={() => send({ action: "selectTab", target: tab.id })}>{tab.title || tab.url || "New tab"}</button>)}</div>}
