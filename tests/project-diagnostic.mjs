@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {projectDiagnostic} from '../scripts/project-diagnostic.mjs';
-import {mkdtemp,writeFile,rm,symlink} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,symlink,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -48,3 +48,71 @@ try {
  await writeFile(file,'{"selected":true}');withheld(run('error("private-value")'));
  console.log('Diagnostic projection passed selection, sibling-map isolation, nested cardinality, aggregate UTF-8 bytes, multi-output and no-partial-output checks.');
 } finally {await rm(directory,{recursive:true,force:true});}
+
+const guide = await readFile(new URL('../scripts/diagnostic-output.md',import.meta.url),'utf8');
+const recipes = guide.split('```js\n').slice(1).map(part=>part.split('```')[0]).filter(part=>part.includes('const shape = projectDiagnostic(raw'));
+assert.equal(recipes.length,1);
+const describe = runInNewContext(recipes[0].split('const shape = projectDiagnostic(raw')[0]+'\ndescribe;');
+const connectorRecipe = guide.split('<!-- connector-projection-example -->\n```js\n')[1].split('\n```')[0];
+
+// Exercise the maintained type recovery with interchangeable inputs.
+
+for (const value of ['sample'.repeat(2000), {alpha: [], beta: null}, [false, 3], null]) {
+ const emitted=[];
+ runInNewContext(recipes[0], {raw:{structuredContent:value,content:value},projectDiagnostic,text:output=>emitted.push(output)});
+ assert.equal(emitted.length,1);
+ assert.ok(Buffer.byteLength(emitted[0])<=1000);
+ const recovered=JSON.parse(emitted[0]);
+ assert.equal(recovered.structured.type, value===null?'null':Array.isArray(value)?'array':typeof value);
+ if(typeof value==='string')assert.deepEqual(recovered.structured,{type:'string',length:value.length});
+}
+for(const entries of ['text'.repeat(2000), {first: {id: 2}}, null, [false, null]]) {
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{entries}})},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovery=JSON.parse(emitted[0]);
+ assert.equal(recovery.error,'Inspect result types');
+ assert.equal(recovery.shape.envelope.type,'object');
+ assert.equal(recovery.shape.payload.type,'object');
+ assert.equal(recovery.shape.entries.type,entries===null?'null':Array.isArray(entries)?'array':typeof entries);
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+ const corrected=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{status:'ready',entries:[{id:2,kind:'said'}]}})},describe,projectDiagnostic,text:value=>corrected.push(value)});
+ assert.deepEqual(JSON.parse(corrected[0]),{status:'ready',entries:[{id:2,kind:'said'}]});
+}
+const map=Object.fromEntries(Array.from({length:200},(_,index)=>['field-'+index,index]));
+assert.deepEqual(JSON.parse(projectDiagnostic(map,value=>describe(value),{bytes:100,items:5})),{type:'object',count:200});
+assert.deepEqual(JSON.parse(projectDiagnostic(map,value=>describe(value,['field-2','missing']),{bytes:200,items:5})),{type:'object',count:200,keys:['field-2']});
+
+for(const envelope of [null, false, 9, 'message'.repeat(2000), []]) {
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify(envelope)},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovery=JSON.parse(emitted[0]);
+ assert.equal(recovery.error,'Inspect result types');
+ assert.equal(recovery.shape.envelope.type,envelope===null?'null':Array.isArray(envelope)?'array':typeof envelope);
+ assert.equal(recovery.shape.payload.type,'undefined');
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+}
+
+for(const prefix of [0, 2, 7, 13])for(const invalid of [null, false, 8, 'value', []]) {
+ const entries=[...Array.from({length:prefix},(_,id)=>({id,kind:'metadata'})),invalid];
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{entries}})},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovered=JSON.parse(emitted[0]);
+ assert.equal(recovered.shape.invalidRecord.index,prefix);
+ assert.equal(recovered.shape.invalidRecord.shape.type,invalid===null?'null':Array.isArray(invalid)?'array':typeof invalid);
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+}
+
+const renderedAssignment=guide.split('For a rendered-only JSON shape, use\n`')[1].split('`')[0];
+for(const rendered of [false,true]) {
+ const payload={status:'ready',entries:[{id:7,kind:'metadata'}]};
+ const envelope=rendered?{content:[{text:JSON.stringify(payload)}]}:{structuredContent:payload};
+ const recipe=rendered?connectorRecipe.replace('const payload = object ? decoded.structuredContent : undefined;',renderedAssignment):connectorRecipe;
+ const emitted=[];
+ runInNewContext(recipe,{savedEntry:{output:JSON.stringify(envelope)},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ assert.deepEqual(JSON.parse(emitted[0]),payload);
+}
