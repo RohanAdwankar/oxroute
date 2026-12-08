@@ -267,6 +267,63 @@ never payload bodies; byte/cardinality preflight precedes emission. Exit status
 is 0 for equality, 1 for differences and 2 for invalid or withheld diagnostics.
 This file-based helper is outside the product CLI and performs no mutations.
 
+## Discovery and Schemas
+
+Discovery and schema introspection use the same type-first selector and whole-call
+budgets as source data. Search authorized metadata privately; first emit only a
+bounded set of tool names and its count. After choosing an exact operation, read
+only that operation's needed contract under a fresh aggregate byte/cardinality
+preflight. Keep complete catalogs and unselected descriptions private. An exact
+contract that exceeds the budget requires a narrower semantic read, not truncation.
+This changes diagnostic output only, without restricting discovery or tool access.
+
+Before source inspection, establish the input kind from its authoritative contract or a bounded type probe; do not read executable or unknown binary content as prose. Select exact verified nonsecret environment fields rather than dumping a namespace. Check runtime path constraints and actual temporary/output filesystems before invocation, and match validation inputs to their authoritative API object or collection contracts.
+
+These examples reuse `describe` above. `matches` is the current question's selector,
+and `selectedName` is an exact name chosen from the bounded discovery result.
+
+<!-- discovery-names-example -->
+```js
+const discovery = projectDiagnostic(catalog, value => {
+  if (!Array.isArray(value)) return {catalog: describe(value)};
+  const invalid = value.findIndex(tool => !tool || typeof tool !== "object" || Array.isArray(tool) || typeof tool.name !== "string");
+  if (invalid !== -1) return {invalid, tool: describe(value[invalid])};
+  const selected = value.filter(matches);
+  return {count: selected.length, names: selected.slice(0, 8).map(tool => tool.name)};
+}, {bytes: 1500, items: 10});
+text(discovery);
+```
+
+<!-- discovery-contract-example -->
+```js
+const contract = projectDiagnostic(catalog, value => {
+  if (!Array.isArray(value)) return {catalog: describe(value)};
+  const selected = value.find(tool => tool && typeof tool === "object" && !Array.isArray(tool) && tool.name === selectedName);
+  return selected ? {name: selected.name, contract: typeof selected.description === "string" ? selected.description : describe(selected.description)} : {found: false};
+}, {bytes: 4000, items: 10});
+text(contract);
+```
+
+For schema probes, use only fixed relevant field names from the inspected schema.
+Positively check `typeof` and `Array.isArray` before object/collection traversal;
+never emit scalar character indices or enumerate dynamic record-key inventories.
+Record maps stay count-only. Fixed-field probes report each selected value's shape
+before deeper selection, including malformed and scalar schema values.
+
+<!-- schema-shape-example -->
+```js
+const schemaShape = projectDiagnostic(schema, value => {
+  const root = describe(value);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {schema: root};
+  return {schema: root, type: describe(value.type), properties: describe(value.properties), required: describe(value.required), items: describe(value.items)};
+}, {bytes: 1500, items: 10});
+text(schemaShape);
+```
+
+Combine every intended names, contract, shape or error block into one selected
+value before emission if more than one is returned in the same call. The example
+budgets are alternatives per stage, not additive permissions for one call.
+
 For shell searches, capture `rg --json` to a private file before printing anything.
 Convert its JSON lines privately to a JSON array, inspect bounded field metadata,
 then run the same file selector helper with explicit byte/cardinality budgets:
