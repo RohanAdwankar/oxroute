@@ -20,9 +20,15 @@ export function mathParts(source,escapeCurrency=false){
    const base=offset;let retry=false;
    for(const item of finder.findMath([text.slice(base)])){
     if(item.display===null)continue;
-    const start=base+item.start.n,end=base+item.end.n,after=text[end]??"",body=item.math;
-    const amount=!item.display&&text[start]==='$'&&/^[+−-]?(?:\d|\.\d)/.test(body)&&!body.includes('\\');
-    const currency=amount&&((/\d/.test(after)&&(/\s$/.test(body)||/[+*/,:−-]$/.test(body)))||(/\S/.test(after)&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&text.indexOf('$',end+1)!==-1));
+    const start=base+item.start.n,end=base+item.end.n,body=item.math;
+    const numeric=/^[+−-]?(?:\d|\.\d)/.test(body),amount=numeric&&!body.includes('\\');
+    const nextAmount=/^[+−-]?(?:\d|\.\d)/.test(text.slice(end));
+    const laterDelimiter=text.indexOf('$',end)!==-1;
+    const currency=!item.display&&text[start]==='$'&&(
+     amount&&(/[\s+*/,:_\p{Pd}\p{Ps}−]$/u.test(body)&&nextAmount||
+      /\S/.test(text[end]??'')&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&laterDelimiter||
+      /[+*/−-]\s*$/.test(body)&&laterDelimiter)
+    );
     if(currency){
      // Reconsider the next delimiter so a later formula remains independent.
      plain(text.slice(offset,start)+(escapeCurrency?'\\$':'$'));offset=start+1;retry=true;break;
