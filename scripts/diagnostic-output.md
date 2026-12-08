@@ -187,7 +187,7 @@ preflight. Keep complete catalogs and unselected descriptions private. An exact
 contract that exceeds the budget requires a narrower semantic read, not truncation.
 This changes diagnostic output only, without restricting discovery or tool access.
 
-Before source inspection, establish the input kind from its authoritative contract or a bounded type probe; do not read executable or unknown binary content as prose. Select exact verified nonsecret environment fields rather than dumping a namespace. Check runtime path constraints and actual temporary/output filesystems before invocation, and match validation inputs to their authoritative API object or collection contracts.
+Before source inspection, establish the input kind from its authoritative contract or a bounded type probe; do not read executable or unknown binary content as prose. Select exact verified nonsecret environment fields rather than dumping a namespace. Check runtime path constraints and actual temporary/output filesystems before invocation, and match validation inputs to their authoritative API object or collection contracts. Line counts do not bound byte volume: select relevant semantic source spans under the same aggregate budget before emission. Bound diagnostic comparison and recovery traversals by validated input lengths, including empty and equal inputs.
 
 These examples reuse `describe` above. `matches` is the current question's selector,
 and `selectedName` is an exact name chosen from the bounded discovery result.
