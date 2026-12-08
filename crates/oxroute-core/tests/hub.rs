@@ -4987,16 +4987,25 @@ async fn validation_guidance_covers_every_turn_origin() {
     let w = world(Mode::Ask, false).await;
     let focus = w.hub.ensure_focus_agent().await.unwrap();
     let ordinary = w.hub.create_agent(None).unwrap();
-    for agent in [focus, ordinary] {
+    let task=TaskItem {id:"guidance-artifact".into(),text:"Inspect an independent artifact".into(),agent_id:focus.id.clone(),status:TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),position:0.0,images:vec![],created_at:now(),updated_at:now()};
+    w.hub.store.save_task(&task).unwrap();
+    let delegated=w.hub.create_agent(None).unwrap();
+    assert!(w.hub.store.assign_task_fork(&task.id,&focus.id,&delegated.id).unwrap());
+    w.hub.store.save_task(&TaskItem {agent_id:delegated.id.clone(),status:TaskStatus::Done,..task}).unwrap();
+    for agent in [focus, ordinary, delegated] {
         for origin in ["direct", "automatic", "event"] {
             let before = w.calls.lock().unwrap().started.len();
+            let marker=format!("Inspect {origin} guidance for {}",agent.id);
+            let automatic_task=TaskItem {id:format!("guidance-auto-{}",agent.id),text:marker.clone(),agent_id:agent.id.clone(),status:TaskStatus::Incomplete,parent_task_id:String::new(),blocked_by_task_id:String::new(),position:1.0,images:vec![],created_at:now(),updated_at:now()};
             match origin {
-                "direct" => w.hub.say_to(&agent.id, "Inspect available work").await.unwrap(),
-                "automatic" => w.hub.ask_quietly(&agent.id, "Inspect retained work", "Local observation").await.unwrap(),
-                _ => w.hub.wake_once(&agent.id, &format!("validation-guidance:{}", agent.id), "Inspect available work", "").await.unwrap(),
+                "direct" => w.hub.say_to(&agent.id, &marker).await.unwrap(),
+                "automatic" => {w.hub.store.save_task(&automatic_task).unwrap();w.hub.hand_out_open_work().await;},
+                _ => w.hub.wake_once(&agent.id, &format!("validation-guidance:{}", agent.id), &marker, "").await.unwrap(),
             }
-            assert!(settle(|| w.calls.lock().unwrap().started.len() > before).await);
-            let inputs = w.calls.lock().unwrap().started[before].1.clone();
+            assert!(settle(|| {let session=w.hub.store.agent(&agent.id).unwrap().unwrap().session_id;w.calls.lock().unwrap().started[before..].iter().any(|(id,inputs)|id==&session&&inputs.iter().filter_map(TurnInput::as_text).any(|text|text.contains(&marker)))}).await);
+            let session=w.hub.store.agent(&agent.id).unwrap().unwrap().session_id;
+            let inputs = w.calls.lock().unwrap().started[before..].iter().find(|(id,inputs)|id==&session&&inputs.iter().filter_map(TurnInput::as_text).any(|text|text.contains(&marker))).unwrap().1.clone();
+            if origin=="automatic" {w.hub.store.save_task(&TaskItem {status:TaskStatus::Done,..automatic_task}).unwrap();}
             assert!(inputs.iter().filter_map(TurnInput::as_text).any(|text|
                 text.contains("Before write-heavy validation") && text.contains("cgroup")
                     && text.contains("resolved temporary, cache and output filesystems")
@@ -5004,6 +5013,14 @@ async fn validation_guidance_covers_every_turn_origin() {
                     && text.contains("fail fast") && text.contains("divergent snapshots")
                     && text.contains("no cleanup, remote data-transfer, service restart or activation permission")
             ), "Missing resource guidance for {} {origin}", agent.id);
+            assert!(inputs.iter().filter_map(TurnInput::as_text).any(|text|
+                text.contains("executable next step") && text.contains("verified dependency or resource")
+                    && text.contains("available relevant existing or explicitly authorized workers concurrently")
+                    && text.contains("exact operation and shared resource")
+                    && text.contains("unstarted and stalled delegated outcomes")
+                    && text.contains("must not accumulate in an unrelated feature task")
+                    && text.contains("explicit stops, opt-outs, workload limits and resource headroom")
+            ), "Missing outcome execution guidance for {} {origin}", agent.id);
             assert!(settle(|| w.hub.store.agent(&agent.id).unwrap().unwrap().status != AgentStatus::Working).await);
         }
     }
