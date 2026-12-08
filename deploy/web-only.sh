@@ -39,6 +39,7 @@ for pair in 'oxrouted binarySha256' 'oxroute-agent agentBinarySha256' 'oxroute t
 done
 current=$(curl -fsS --max-time 10 http://127.0.0.1:3939/api/version | jq -er .version)
 test "$(cat "$release/web/.next/BUILD_ID")" = "$version"
+node "$(dirname "$0")/verify-layout-evidence.mjs" "$release/web"
 backend=$(systemctl --user show oxroute.service oxroute-codex.service -p MainPID)
 previous=$(readlink -f "$web")
 next=$web.next
