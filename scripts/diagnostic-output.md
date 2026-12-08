@@ -46,6 +46,14 @@ validated private writer that serializes the complete value once with
 assembling patches or interpolating payloads into shell code. Preserve unrelated
 fields and permissions, and read back the intended value after writing.
 
+Treat filesystem inventories as structured diagnostics: select relevant entries,
+report counts and bound names before emission instead of dumping a directory.
+When generating source, preserve literal replacement data using the language's
+literal-safe operation; replacement templates can reinterpret payload characters.
+Read back and syntax-check the complete generated source before execution.
+For behavioral comparisons, exercise the same inputs on each actual baseline
+before attributing a regression; separate existing limitations from new changes.
+
 Before executing generated orchestration, save the complete program privately and
 syntax-check it without executing reads, projections or emissions. Use the
 intended runtime and module mode, including for native orchestration snippets;
