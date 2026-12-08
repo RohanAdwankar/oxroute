@@ -2314,8 +2314,13 @@ impl Hub {
             inputs.push(TurnInput::text(
                 "The user has exempted this conversation from per-diff publication reviews. \
                  Ship tested changes directly within the repository and deployment scope they \
-                 authorized. Do not request review-card approval. Preserve unrelated work and \
-                 wait for active sessions to become idle before restarting shared services. \
+                 authorized. Do not request review-card approval. Preserve unrelated work. \
+                 Before a restart, verify the exact process compatibility and in-flight mutation \
+                 requirements. For a verified compatible frontend-only update covered by current \
+                 scoped authorization and urgency, retain backend/runtime processes and use the \
+                 frontend graceful-drain boundary rather than waiting for unrelated agent work. \
+                 Retain required idle barriers for incompatible runtime changes, preserve in-flight \
+                 mutations and honor explicit user waiting constraints or scoped overrides. \
                  Change this publication policy only at the user's explicit request.",
             ));
         } else {
