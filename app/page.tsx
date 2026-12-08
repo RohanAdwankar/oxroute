@@ -33,6 +33,7 @@ import { BoardView } from "./components/BoardView";
 import { captureClientFailures } from "./lib/client-failures";
 import { api, follow } from "./lib/api";
 import { useAgentViews } from "./lib/agent-views";
+import { useCompactLayout } from "./lib/use-compact-layout";
 import {DetailContext,usePresentation} from "./lib/presentation";
 import {WorkingAgents} from "./components/WorkingAgents";
 import { preloadReview, reviewEndpoint } from "./lib/reviews";
@@ -276,6 +277,7 @@ export default function Home() {
   const wrapped = useSyncExternalStore(wrap.subscribe, wrap.get, wrap.fallback);
   const nextLayout = useSyncExternalStore(nextActionLayout.subscribe, nextActionLayout.get, nextActionLayout.fallback);
   const scaled = useSyncExternalStore(scalePanes.subscribe, scalePanes.get, scalePanes.fallback);
+  const compactPanes = useCompactLayout(700);
   const scaleFloor = useSyncExternalStore(minimumPaneScale.subscribe, minimumPaneScale.get, minimumPaneScale.fallback);
   const terminalScale = useSyncExternalStore(terminalFontScale.subscribe, terminalFontScale.get, terminalFontScale.fallback);
   const inboxWidthRef = useRef(340);
@@ -1556,7 +1558,7 @@ export default function Home() {
         }}
       />
 
-      <div data-automatic-sidebars data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden" style={{"--inbox-width":`${inboxWidth}px`,"--task-width":`${taskWidth}px`} as CSSProperties}>
+      <div data-automatic-sidebars data-compact-layout={compactPanes?true:undefined} data-routing-layout={selected?"active":undefined} className="relative flex min-h-0 flex-1 overflow-hidden" style={{"--inbox-width":`${inboxWidth}px`,"--task-width":`${taskWidth}px`} as CSSProperties}>
         {selected || detail.values.navigation==="all" ? (
           <>
             <div data-inbox-pane data-pane-open={inboxOpen} inert={!inboxOpen?true:undefined} aria-hidden={!inboxOpen?true:undefined} className="min-w-0 shrink overflow-hidden motion-safe:transition-[width,height,flex-basis,transform]" style={selected&&inboxOpen?undefined:{width:inboxOpen?`min(${inboxWidth}px, 100vw)`:0,transform:inboxOpen?undefined:"translateX(-100%)"}}>
