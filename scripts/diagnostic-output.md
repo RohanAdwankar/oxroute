@@ -5,6 +5,20 @@ stdout, including filtered reads and shell wrappers. Request filters do not boun
 response size or remove sibling collections. Inspect the exact nested schema and
 collection counts first, then select needed rows and scalar fields from one
 decoded representation.
+Before traversing any value, positively check `typeof` and `Array.isArray`.
+A string shape reports only its type and length; never enumerate its character
+indices as object keys. An object map reports its count and only relevant,
+bounded keys when those keys are needed. After any type or shape failure,
+re-inspect all affected nested types before selecting fields or resuming traversal.
+Route shape, error and source projections through `projectDiagnostic` together
+under one aggregate byte/cardinality budget before the first emission.
+
+The same checks apply to provider responses and persisted baseline or snapshot
+envelopes. Inspect both comparison inputs independently and positively validate
+the selected record collections before comparing them. Preserve the original
+capture and last good baseline on a shape failure; emit the bounded recovery
+probe before correcting selectors rather than treating an envelope as an array.
+
 Shape probes obey the same budgets. Dynamic object keys are record data rather
 than fixed schema fields: use map counts and select only relevant bounded keys
 when needed, checking cardinality and total serialized bytes before emission.
@@ -91,10 +105,16 @@ state from inspected durable source or a bounded private file when a cache is
 absent or incompatible; do not depend on a previous turn having initialized it.
 
 ```js
-const describe = value => {
+const describe = (value, relevantKeys = []) => {
+  if (!Array.isArray(relevantKeys)) throw new Error("Shape keys require an array");
   if (value === null) return {type: "null"};
   if (Array.isArray(value)) return {type: "array", count: value.length};
-  if (typeof value === "object") return {type: "object", count: Object.keys(value).length};
+  if (typeof value === "string") return {type: "string", length: value.length};
+  if (typeof value === "object") {
+    const keys = Object.keys(value);
+    const selected = relevantKeys.filter(key => Object.hasOwn(value, key)).slice(0, 5);
+    return {type: "object", count: keys.length, ...(selected.length ? {keys: selected} : {})};
+  }
   return {type: typeof value};
 };
 const shape = projectDiagnostic(raw, value => {
@@ -135,16 +155,35 @@ conversation metadata only; it deliberately excludes each entry's raw output.
 <!-- connector-projection-example -->
 ```js
 const decoded = JSON.parse(savedEntry.output);
-const payload = decoded.structuredContent;
-const diagnostic = projectDiagnostic(payload, value => ({
-  status: value.status,
-  entries: value.entries.map(entry => ({id: entry.id, kind: entry.kind})),
-}), {bytes: 1500, items: 10});
+const object = decoded !== null && typeof decoded === "object" && !Array.isArray(decoded);
+const payload = object ? decoded.structuredContent : undefined;
+const diagnostic = projectDiagnostic(payload, value => {
+  const records = value && typeof value === "object" && !Array.isArray(value)
+    ? value.entries : undefined;
+  const invalid = Array.isArray(records)
+    ? records.findIndex(record => !record || typeof record !== "object" || Array.isArray(record)) : -1;
+  if (!Array.isArray(records) || invalid !== -1) {
+    return {error: "Inspect result types", shape: {
+      envelope: describe(decoded), payload: describe(value), entries: describe(records),
+      content: describe(object ? decoded.content : undefined),
+      message: describe(object && Array.isArray(decoded.content) ? decoded.content[0] : undefined),
+      invalidRecord: invalid === -1 ? undefined : {index: invalid, shape: describe(records[invalid])},
+    }};
+  }
+  return {status: value.status, entries: records.map(entry => ({id: entry.id, kind: entry.kind}))};
+}, {bytes: 1500, items: 10});
 text(diagnostic);
 ```
 
+The connector example reuses `describe` from the shape probe above. Request
+map keys explicitly, for example `describe(map, ["entries"])`, only when the
+selected question requires those keys; count-only probes remain count-only.
+A shape error emits one budgeted recovery record covering the envelope, payload,
+collection and selected nested record types. Inspect that probe before correcting
+the read or selector; never resume the failed traversal from an assumed shape.
+
 For a rendered-only JSON shape, use
-`const payload = JSON.parse(decoded.content[0].text);` instead of the structured
+`const payload = object && Array.isArray(decoded.content) && decoded.content[0] && typeof decoded.content[0] === "object" && typeof decoded.content[0].text === "string" ? JSON.parse(decoded.content[0].text) : undefined;` instead of the structured
 payload assignment; do not emit both. If the question concerns an executed
 operation, inspect its owning output separately and select the actual operation,
 subject and result from its declared schema. Keep unresolved envelopes private

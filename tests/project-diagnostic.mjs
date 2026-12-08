@@ -16,7 +16,7 @@ assert.equal(recipes.length,1,'The maintained schema probe recipe is unambiguous
 const recipeSyntax=spawnSync(process.execPath,['--check','--input-type=module','-'],{input:recipes[0],encoding:'utf8'});assert.equal(recipeSyntax.status,0,recipeSyntax.stderr);
 for(const project of [projectDiagnostic,runInNewContext(`(${projectDiagnostic.toString()})`)]){
  const mixed={text:'sample',list:[1,2],empty:null,record:{first:1}};
- for(const [value,expected]of [[undefined,{type:'undefined'}],[null,{type:'null'}],[true,{type:'boolean'}],[7,{type:'number'}],['λ'.repeat(40),{type:'string'}],[[1,2],{type:'array',count:2}],[mixed,{type:'object',count:4}]]){
+ for(const [value,expected]of [[undefined,{type:'undefined'}],[null,{type:'null'}],[true,{type:'boolean'}],[7,{type:'number'}],['λ'.repeat(40),{type:'string',length:40}],[[1,2],{type:'array',count:2}],[mixed,{type:'object',count:4}]]){
   const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:value,content:value},projectDiagnostic:project,text:output=>emitted.push(output)});
   assert.equal(emitted.length,1);const result=JSON.parse(emitted[0]);assert.deepEqual(result,{structured:expected,content:expected},'Schema probes preserve actual value types without enumerating scalars');
   if(expected.type!=='object'){
@@ -29,7 +29,7 @@ for(const project of [projectDiagnostic,runInNewContext(`(${projectDiagnostic.to
   assert.deepEqual(JSON.parse(optional[0]),{structured:{type},content:{type:'array',count:1}},'Optional structured data never hides the available rendered representation');
  }
  const emitted=[];runInNewContext(recipes[0],{raw:{structuredContent:mixed.text,content:mixed.list},projectDiagnostic:project,text:output=>emitted.push(output)});
- assert.deepEqual(JSON.parse(emitted[0]),{structured:{type:'string'},content:{type:'array',count:2}},'Each selected nested value is inspected independently');
+ assert.deepEqual(JSON.parse(emitted[0]),{structured:{type:'string',length:mixed.text.length},content:{type:'array',count:2}},'Each selected nested value is inspected independently');
  const raw={content:[{text:'ok'}],structuredContent:{rows:Array.from({length:40},(_,id)=>({id,detail:'private-value'.repeat(200)}))}};
  const budget={bytes:100,items:5};
  assert.throws(()=>project(raw,value=>value.structuredContent,budget));
@@ -73,6 +73,7 @@ try {
 
 // Exercise the maintained recipe against interchangeable duplicated envelopes.
 const connectorGuide = await readFile(new URL('../scripts/diagnostic-output.md', import.meta.url), 'utf8');
+const describe = runInNewContext(recipes[0].split('const shape = projectDiagnostic(raw')[0] + '\ndescribe;');
 const connectorRecipe = connectorGuide.split('<!-- connector-projection-example -->\n```js\n')[1].split('\n```')[0];
 for (const count of [1, 3]) {
  const entries = Array.from({length: count}, (_, id) => ({id, kind: id % 2 ? 'said' : 'worked', output: JSON.stringify({content: [{type: 'text', text: 'Nested source material'.repeat(500)}]})}));
@@ -80,13 +81,73 @@ for (const count of [1, 3]) {
  for (const renderedOnly of [false, true]) {
   const content = [{type: 'text', text: JSON.stringify(payload)}];
   const envelope = renderedOnly ? {content} : {structuredContent: payload, content};
-  const renderedAssignment = 'const payload = JSON.parse(decoded.content[0].text);';
-  assert.ok(connectorGuide.includes(renderedAssignment));
-  const recipe = renderedOnly ? connectorRecipe.replace('const payload = decoded.structuredContent;', renderedAssignment) : connectorRecipe;
+  const renderedAssignment = connectorGuide.split('For a rendered-only JSON shape, use\n`')[1].split('`')[0];
+  const recipe = renderedOnly ? connectorRecipe.replace('const payload = object ? decoded.structuredContent : undefined;', renderedAssignment) : connectorRecipe;
   const emitted = [];
-  runInNewContext(recipe, {savedEntry: {output: JSON.stringify(envelope)}, projectDiagnostic, text: value => emitted.push(value)});
+  runInNewContext(recipe, {savedEntry: {output: JSON.stringify(envelope)}, describe, projectDiagnostic, text: value => emitted.push(value)});
   assert.equal(emitted.length, 1, 'One equivalent representation is emitted once');
   assert.deepEqual(JSON.parse(emitted[0]), {status: 'completed', entries: entries.map(({id, kind}) => ({id, kind}))});
   assert.ok(Buffer.byteLength(emitted[0]) <= 1500);
  }
+}
+
+// Nested shape recovery never converts text into character-index collections.
+for (const value of ['sample'.repeat(2000), {alpha: [], beta: null}, [false, 3], null]) {
+ const emitted=[];
+ runInNewContext(recipes[0], {raw:{structuredContent:value,content:value},projectDiagnostic,text:output=>emitted.push(output)});
+ assert.equal(emitted.length,1);
+ assert.ok(Buffer.byteLength(emitted[0])<=1000);
+ const recovered=JSON.parse(emitted[0]);
+ assert.equal(recovered.structured.type, value===null?'null':Array.isArray(value)?'array':typeof value);
+ if(typeof value==='string')assert.deepEqual(recovered.structured,{type:'string',length:value.length});
+}
+for(const entries of ['text'.repeat(2000), {first: {id: 2}}, null, [false, null]]) {
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{entries}})},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovery=JSON.parse(emitted[0]);
+ assert.equal(recovery.error,'Inspect result types');
+ assert.equal(recovery.shape.envelope.type,'object');
+ assert.equal(recovery.shape.payload.type,'object');
+ assert.equal(recovery.shape.entries.type,entries===null?'null':Array.isArray(entries)?'array':typeof entries);
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+ const corrected=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{status:'ready',entries:[{id:2,kind:'said'}]}})},describe,projectDiagnostic,text:value=>corrected.push(value)});
+ assert.deepEqual(JSON.parse(corrected[0]),{status:'ready',entries:[{id:2,kind:'said'}]});
+}
+const map=Object.fromEntries(Array.from({length:200},(_,index)=>['field-'+index,index]));
+assert.deepEqual(JSON.parse(projectDiagnostic(map,value=>describe(value),{bytes:100,items:5})),{type:'object',count:200});
+assert.deepEqual(JSON.parse(projectDiagnostic(map,value=>describe(value,['field-2','missing']),{bytes:200,items:5})),{type:'object',count:200,keys:['field-2']});
+
+for(const envelope of [null, false, 9, 'message'.repeat(2000), []]) {
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify(envelope)},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovery=JSON.parse(emitted[0]);
+ assert.equal(recovery.error,'Inspect result types');
+ assert.equal(recovery.shape.envelope.type,envelope===null?'null':Array.isArray(envelope)?'array':typeof envelope);
+ assert.equal(recovery.shape.payload.type,'undefined');
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+}
+
+for(const prefix of [0, 2, 7, 13])for(const invalid of [null, false, 8, 'value', []]) {
+ const entries=[...Array.from({length:prefix},(_,id)=>({id,kind:'metadata'})),invalid];
+ const emitted=[];
+ runInNewContext(connectorRecipe,{savedEntry:{output:JSON.stringify({structuredContent:{entries}})},describe,projectDiagnostic,text:value=>emitted.push(value)});
+ assert.equal(emitted.length,1);
+ const recovered=JSON.parse(emitted[0]);
+ assert.equal(recovered.shape.invalidRecord.index,prefix);
+ assert.equal(recovered.shape.invalidRecord.shape.type,invalid===null?'null':Array.isArray(invalid)?'array':typeof invalid);
+ assert.ok(Buffer.byteLength(emitted[0])<=1500);
+}
+
+// Comparison paths identify collections inside persisted envelopes explicitly.
+const {compareDiagnostic}=await import('../scripts/compare-diagnostic.mjs');
+for(const field of ['records','observations']) {
+ const baseline={captured:1,[field]:[{id:'item',data:{count:2}}]},current={captured:2,[field]:[{id:'item',data:{count:2}}]};
+ const before=JSON.stringify(baseline),selection={records:[],identity:['id'],value:['data']};
+ assert.throws(()=>compareDiagnostic(baseline,current,{expected:selection,actual:selection}));
+ const corrected={...selection,records:[field]};
+ assert.equal(JSON.parse(compareDiagnostic(baseline,current,{expected:corrected,actual:corrected})).equal,true);
+ assert.equal(JSON.stringify(baseline),before,'A rejected comparison preserves the persisted baseline');
 }
