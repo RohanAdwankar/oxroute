@@ -1,0 +1,11 @@
+[Unit]
+Description=Compatible frontend update
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=XDG_RUNTIME_DIR=%t
+ExecStart=/usr/bin/bash %h/.local/share/oxroute/compatible-frontend.sh
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+UMask=0077
