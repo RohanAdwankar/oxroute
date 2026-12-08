@@ -21,8 +21,16 @@ export function mathParts(source,escapeCurrency=false){
    for(const item of finder.findMath([text.slice(base)])){
     if(item.display===null)continue;
     const start=base+item.start.n,end=base+item.end.n,body=item.math;
-    // A closing $ is not followed by a digit and padding is on both sides or neither; anything else is prose with amounts.
-    const currency=!item.display&&text[start]==='$'&&(/^\.?\d/.test(body)||/^\s/.test(body)!==/\s$/.test(body)||/\d/.test(text[end]??''));
+    const numeric=/^[+−-]?(?:\d|\.\d)/.test(body),amount=numeric&&!body.includes('\\');
+    const nextAmount=/^[+−-]?(?:\d|\.\d)/.test(text.slice(end));
+    const laterDelimiter=text.indexOf('$',end)!==-1;
+    const currency=!item.display&&text[start]==='$'&&(
+     !numeric&&/^\s/.test(body)!==/\s$/.test(body)||
+     nextAmount&&/^\s/.test(body)&&/\p{L}{2}/u.test(body)&&!body.includes('\\')||
+     amount&&(/[\s+*/,:_\p{Pd}\p{Ps}−]$/u.test(body)&&nextAmount||
+      /\S/.test(text[end]??'')&&/\s$/.test(body)&&/\p{L}{2}/u.test(body)&&laterDelimiter||
+      /[+*/−-]\s*$/.test(body)&&laterDelimiter)
+    );
     if(currency){
      // Reconsider the next delimiter so a later formula remains independent.
      plain(text.slice(offset,start)+(escapeCurrency?'\\$':'$'));offset=start+1;retry=true;break;
