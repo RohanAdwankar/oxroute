@@ -182,7 +182,7 @@ export function TerminalPane({ id, agents, handle, paneActions, onEnd }: { id: s
       {info.sharedShell && <button type="button" aria-label="Follow agent" aria-pressed={!!info.following} title={info.following ? "Agent priority · click for user priority" : "User priority · click to follow agent"} className={`cursor-pointer ${info.following ? "text-ink" : "text-faint hover:text-ink"}`} onClick={() => void terminalApi<TerminalInfo>(`/${id}/follow`, { controller: token(), enabled: !info.following }).then(info => { setInfo(info); setError(""); }).catch(error => setError(String(error)))}><Icon name="thread" size={14} /></button>}
       {info.granted.length > 0 && <span className="flex min-w-0 max-w-[45%] items-center gap-2 overflow-x-auto">{info.granted.map(agent => <ControlHint key={agent} text={`${name(agent)} can write. Delink revokes this conversation’s access.`}>
         <button type="button" aria-label={`Delink ${name(agent)}`} className="cursor-pointer text-[12px] text-faint hover:text-ink" onClick={() => void decide(agent, false)}>Delink</button>
-      </ControlHint>)</span>}
+      </ControlHint>)}</span>}
       <button title="End terminal session" aria-label="End terminal session" className="cursor-pointer text-faint hover:text-ink" onClick={() => {
         if (confirm("End this terminal session and its running shell?")) void terminalApi(`/${id}`, { controller: token() }, "DELETE").then(onEnd).catch(error => setError(String(error)));
       }}><Icon name="stop" size={13} /></button>
