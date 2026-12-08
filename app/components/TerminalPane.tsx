@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Agent } from "../lib/types";
 import { Icon } from "./Icon";
+import { ControlHint } from "./ControlHint";
 import { terminalFontScale, textScale } from "../lib/keys";
 
 export interface TerminalInfo { id: string; name: string; pending: string[]; granted: string[]; agentId?: string; sharedShell?: boolean; following?: boolean; followAgentId?: string }
@@ -213,11 +214,14 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
     })().catch(error => { if (live && !(error instanceof TerminalRequestError)) setError(message(error)); });
     return () => { live = false; controller.abort(); dispose(); };
   }, [id, token, request]);
-  const name = (id: string) => agents.find(agent => agent.id === id)?.name ?? id;
+  const name = (id: string) => agents.find(agent => agent.id === id)?.name ?? "Conversation";
   return <section data-terminal-pane={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-paper text-ink">
     <header data-pane-header className="flex min-h-[var(--bar)] shrink-0 items-center gap-2 border-b border-rule px-2">
       {handle}<Icon name="terminal" size={14} /><span data-pane-title className="min-w-0 flex-1 truncate text-[13px]">{info.name}</span>
       {info.sharedShell && <button type="button" aria-label="Follow agent" aria-pressed={!!info.following} title={info.following ? "Agent priority · click for user priority" : "User priority · click to follow agent"} className={`cursor-pointer ${info.following ? "text-ink" : "text-faint hover:text-ink"}`} onClick={() => void request<TerminalInfo>(`/${id}/follow`, { controller: token(), enabled: !info.following }).then(info => { setInfo(info); setError(""); }).catch(() => {})}><Icon name="thread" size={14} /></button>}
+      {info.granted.length > 0 && <span className="flex min-w-0 max-w-[45%] items-center gap-2 overflow-x-auto" onFocusCapture={event => (event.target as HTMLElement).scrollIntoView({ block: "nearest", inline: "nearest" })}>{info.granted.map(agent => <ControlHint key={agent} text={`${name(agent)} can write. Delink revokes this conversation’s access.`}>
+        <button type="button" aria-label={`Delink ${name(agent)}`} className="cursor-pointer text-[12px] text-faint hover:text-ink" onClick={() => void decide(agent, false)}>Delink</button>
+      </ControlHint>)}</span>}
       <button title="End terminal session" aria-label="End terminal session" className="cursor-pointer text-faint hover:text-ink" onClick={() => {
         if (confirm("End this terminal session and its running shell?")) void request(`/${id}`, { controller: token() }, "DELETE").then(onEnd).catch(() => {});
       }}><Icon name="stop" size={13} /></button>
@@ -227,7 +231,6 @@ export function TerminalPane({ id, agents, handle, onEnd }: { id: string; agents
       <button className="cursor-pointer font-semibold" onClick={() => void decide(agent, true)}>Allow</button>
       <button className="cursor-pointer" onClick={() => void decide(agent, false)}>Deny</button>
     </div>)}
-    {info.granted.map(agent => <div key={agent} className="flex items-center gap-2 px-2 text-[11px] text-faint"><span>{name(agent)} can write</span><button className="cursor-pointer" onClick={() => void decide(agent, false)}>Revoke</button></div>)}
     {[error, ...Object.values(requestErrors)].filter(Boolean).map(text => <p key={text} role="alert" className="break-words px-2 text-[12px] text-hold">{text}</p>)}
     <div ref={host} aria-label="Interactive terminal" className="min-h-0 flex-1 overflow-hidden bg-paper p-1 text-ink" />
   </section>;
