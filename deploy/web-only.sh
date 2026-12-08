@@ -8,6 +8,16 @@ request=${OXROUTE_DEPLOY_REQUEST:-$state/pending-deployment.json}
 test -f "$request" || exit 0
 exec 9>"$state/deploy.lock"
 flock -n 9 || exit 0
+if test -n "${OXROUTE_DEPLOY_REQUEST_ID:-}"; then
+  test -f "$request" && test "$(jq -er .requestId "$request")" = "$OXROUTE_DEPLOY_REQUEST_ID" || exit 0
+fi
+idle() { curl -fsS --max-time 10 -H 'x-oxroute-task-notes: deferred' "$api/api/state" | jq -e '[.agents[] | select(.status == "working")] | length == 0' >/dev/null; }
+wait_idle=$(jq -r '.waitForIdle // false' "$request")
+if test "$wait_idle" = true; then
+  idle || exit 0
+  sleep 2
+  idle || exit 0
+fi
 release=$(jq -er .release "$request")
 version=$(jq -er .version "$request")
 web=$HOME/.local/share/oxroute/web
@@ -35,7 +45,9 @@ next=$web.next
 cleanup() { rm -f "$next"; }
 trap cleanup EXIT
 restore() {
+  local failure=${1:-1}
   trap - ERR
+  trap '' TERM INT HUP
   rm -f "$next"
   ln -s "$previous" "$next"
   mv -Tf "$next" "$web"
@@ -43,21 +55,25 @@ restore() {
   systemctl --user restart oxroute-web.service
   test "$(curl --retry 30 --retry-max-time 60 --max-time 5 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3939/api/version | jq -er .version)" = "$current"
   printf '%s\n' 'Frontend activation failed; previous UI restored.' >&2
-  exit 1
+  exit "$failure"
 }
 activation=$state/frontend-activation.json
 if test "$current" != "$version"; then
+if test "$wait_idle" = true; then idle || exit 0; fi
 jq -n --arg version "$version" --arg previous "$current" --arg backend "$backend" '{version:$version,previousWebVersion:$previous,retainedBackendProcesses:$backend}' > "$activation.next"
 mv -Tf "$activation.next" "$activation"
 ln -s "$release/web" "$next"
-trap restore ERR
+trap 'restore "$?"' ERR
+trap 'restore 143' TERM
+trap 'restore 130' INT
+trap 'restore 129' HUP
 mv -Tf "$next" "$web"
 systemctl --user restart oxroute-web.service
 observed=$(curl --retry 30 --retry-max-time 60 --max-time 5 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:3939/api/version | jq -er .version)
 test "$observed" = "$version"
 test "$(systemctl --user show oxroute.service oxroute-codex.service -p MainPID)" = "$backend"
 curl -fsS --max-time 10 "$api/api/health" >/dev/null
-trap - ERR
+trap - ERR TERM INT HUP
 fi
 test "$(jq -er .version "$activation")" = "$version"
 test "$(jq -er .retainedBackendProcesses "$activation")" = "$backend"

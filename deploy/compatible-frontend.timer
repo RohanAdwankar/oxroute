@@ -1,0 +1,10 @@
+[Unit]
+Description=Compatible frontend update
+
+[Timer]
+OnActiveSec=10s
+OnUnitInactiveSec=15s
+Unit=compatible-frontend.service
+
+[Install]
+WantedBy=timers.target
