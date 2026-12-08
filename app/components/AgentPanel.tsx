@@ -184,6 +184,7 @@ export function AgentPanel({
   onStopCorrecting,
   onInterrupt,
   onFork,
+  paneActions,
   onForkBeside,
   onMerge,
   onOpenAgent,
@@ -245,6 +246,7 @@ export function AgentPanel({
   onInterrupt: () => void;
   /// Branch this session and read the branch here, in this pane.
   onFork: () => void;
+  paneActions?: ReactNode;
   /// Branch it and put the branch in a pane of its own, beside this one.
   onForkBeside: () => void;
   /// Put another session beside this one, without branching it.
@@ -935,6 +937,7 @@ export function AgentPanel({
           disabled={busy || !can.fork}
           menu={[{ label: "Fork to separate thread", icon: "split", onClick: onForkBeside }]}
         />
+        {paneActions}
         {onMerge && (
           <button
             type="button"
