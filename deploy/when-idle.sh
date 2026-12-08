@@ -39,6 +39,7 @@ test -f "$release/math/render.mjs"
 test "$(cat "$release/math/REVISION")" = "$commit"
 (cd "$release/math" && node --input-type=module -e "await import('@resvg/resvg-js'); await import('./math.mjs')")
 test "$(cat "$release/web/.next/BUILD_ID")" = "$version"
+node "$(dirname "${BASH_SOURCE[0]}")/verify-layout-evidence.mjs" "$release/web"
 test "$(sha256sum "$release/bin/oxrouted" | cut -d ' ' -f1)" = "$(jq -er '.binarySha256' "$request")"
 test "$(sha256sum "$release/bin/oxroute-agent" | cut -d ' ' -f1)" = "$(jq -er '.agentBinarySha256' "$request")"
 test "$(sha256sum "$release/bin/oxroute" | cut -d ' ' -f1)" = "$(jq -er '.tuiBinarySha256' "$request")"
