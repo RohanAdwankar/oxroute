@@ -1,6 +1,6 @@
 "use client";
 
-import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { ArtifactRoot, TaskLinks } from "./components/Markdown";
 import { EmbeddedReviews, DecisionReferences, ConversationNavigation, ConversationCards, ConversationReferences, CoordinationTitles } from "./components/FocusContext";
 import { receiveDraft, type DiffQuote } from "./lib/drafts";
@@ -33,6 +33,7 @@ import { BoardView } from "./components/BoardView";
 import { captureClientFailures } from "./lib/client-failures";
 import { api, follow } from "./lib/api";
 import { useAgentViews } from "./lib/agent-views";
+import { useCompactLayout } from "./lib/use-compact-layout";
 import { preloadReview, reviewEndpoint } from "./lib/reviews";
 import { inboxRows } from "./lib/inbox";
 import { useInboxActions } from "./lib/inbox-actions";
@@ -265,6 +266,7 @@ export default function Home() {
   const wrapped = useSyncExternalStore(wrap.subscribe, wrap.get, wrap.fallback);
   const nextLayout = useSyncExternalStore(nextActionLayout.subscribe, nextActionLayout.get, nextActionLayout.fallback);
   const scaled = useSyncExternalStore(scalePanes.subscribe, scalePanes.get, scalePanes.fallback);
+  const compactPanes = useCompactLayout(700);
   const scaleFloor = useSyncExternalStore(minimumPaneScale.subscribe, minimumPaneScale.get, minimumPaneScale.fallback);
   const terminalScale = useSyncExternalStore(terminalFontScale.subscribe, terminalFontScale.get, terminalFontScale.fallback);
   const inboxWidthRef = useRef(340);
@@ -1512,10 +1514,10 @@ export default function Home() {
         }}
       />
 
-      <div data-task-drag-layout className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div data-task-drag-layout data-compact-layout={compactPanes?true:undefined} className="relative flex min-h-0 flex-1 overflow-hidden" style={{"--inbox-width":`${inboxWidth}px`,"--task-width":`${taskWidth}px`} as CSSProperties}>
         {inboxOpen ? (
           <>
-            <div className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
+            <div data-inbox-pane className="min-w-0 shrink overflow-hidden" style={{ width: `min(${inboxWidth}px, 100vw)` }}>
               <Inbox
                 connectors={snapshot.inboxConnectors}
                 items={inboxActions.items}
