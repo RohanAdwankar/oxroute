@@ -47,6 +47,16 @@ syntax without running the program. Separately verify host API availability.
 Check the complete assembled program again after edits, rather than only its
 fragments. Prefer straightforward statements and reuse validated scaffolding.
 
+Before using any recipe, verify its root, referenced resources and their
+dependencies against the actual maintained checkout and revision. Check the
+tracked tree, sparse-checkout selection and the owning revision's documented
+preparation workflow as well as filesystem existence. An omitted tracked file
+or a declared generated/installed prerequisite is a preparation gap. A required
+resource absent from both the revision and its declared preparation is a source
+or packaging gap. Complete the same-revision workflow in an owned checkout
+before validation; do not substitute an unverified helper from another checkout
+or branch.
+
 For generated Node programs and Bash wrappers, use the internal checked-file
 runner instead of separate ad hoc check/execute commands:
 
