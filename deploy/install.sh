@@ -33,6 +33,26 @@ say() { printf '\n== %s\n' "$1"; }
 say "building"
 cargo build --release --manifest-path "$source_dir/Cargo.toml"
 
+web_stage=
+web_pointer=
+if [ "$with_web" = true ]; then
+  say "validating the web UI"
+  ( cd "$source_dir" && npm ci && npm run build )
+  mkdir -p "$share_dir"
+  web_stage=$(mktemp -d "$share_dir/web.validate.XXXXXX")
+  trap 'if [ -n "$web_pointer" ]; then rm -f -- "$web_pointer"; fi; if [ -n "$web_stage" ]; then rm -rf -- "$web_stage"; fi' EXIT
+  revision=$(node -e 'console.log(require(process.argv[1]).sourceRevision)' "$source_dir/.next/oxroute-source.json")
+  node "$source_dir/deploy/package-web-runtime.mjs" "$source_dir" "$web_stage/next-runtime.tar.gz" "$revision"
+  for item in .next package.json package-lock.json next.config.ts node_modules; do
+    cp -R "$source_dir/$item" "$web_stage/$item"
+  done
+  [ ! -d "$source_dir/public" ] || cp -R "$source_dir/public" "$web_stage/public"
+  mv "$web_stage/next-runtime.tar.gz.json" "$web_stage/payload.json"
+  mv "$web_stage/next-runtime.tar.gz.validation" "$web_stage/layout-validation"
+  printf '%s\n' "$revision" > "$web_stage/REVISION"
+  node "$source_dir/deploy/verify-layout-evidence.mjs" "$web_stage"
+fi
+
 say "installing binaries into $bin_dir"
 mkdir -p "$bin_dir"
 install -m 0755 "$target_dir/release/oxrouted" "$bin_dir/oxrouted"
@@ -62,18 +82,27 @@ say "installing systemd units"
 install -m 0644 "$source_dir/deploy/oxroute-codex.service" "$unit_dir/oxroute-codex.service"
 install -m 0644 "$source_dir/deploy/oxroute.service" "$unit_dir/oxroute.service"
 if [ "$with_web" = true ]; then
-  say "building the web UI"
-  ( cd "$source_dir" && npm ci && npm run build )
-  # `next start` needs the build output, the manifest, the config and the
-  # runtime deps -- and nothing else. Replace the directory wholesale rather
-  # than syncing into it, so a file dropped from one release does not linger.
-  rm -rf "$share_dir/web"
-  mkdir -p "$share_dir/web"
-  for item in .next package.json package-lock.json next.config.ts node_modules; do
-    cp -R "$source_dir/$item" "$share_dir/web/$item"
-  done
-  [ -d "$source_dir/public" ] && cp -R "$source_dir/public" "$share_dir/web/public"
+  exec 9>"$HOME/.local/state/oxroute/deploy.lock"
+  flock -x 9
+  pointer="$web_stage.pointer"
+  ln -s "$web_stage" "$pointer"
+  web_pointer=$pointer
+  legacy=
+  if [ -d "$share_dir/web" ] && [ ! -L "$share_dir/web" ]; then
+    legacy="$share_dir/web.previous.$(basename "$web_stage")"
+    mv "$share_dir/web" "$legacy"
+  fi
+  if ! mv -Tf "$web_pointer" "$share_dir/web"; then
+    if [ -n "$legacy" ]; then mv "$legacy" "$share_dir/web"; fi
+    exit 1
+  fi
+  web_pointer=
+  web_stage=
   install -m 0644 "$source_dir/deploy/oxroute-web.service" "$unit_dir/oxroute-web.service"
+  install -m 0755 "$source_dir/deploy/web-only.sh" "$share_dir/web-only.sh"
+  for item in frontend-artifact.mjs layout-evidence.mjs verify-layout-evidence.mjs layout-gate.json; do
+    install -m 0644 "$source_dir/deploy/$item" "$share_dir/$item"
+  done
 fi
 systemctl --user daemon-reload
 

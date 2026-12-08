@@ -298,6 +298,22 @@ Production builds run this focused check before compiling. Run
 boundaries, not URL safety or full data flow; browser workflow tests remain
 necessary for malformed content and valid previews.
 
+## Frontend Release Validation
+
+`npm run build` records the exact frontend inputs in `.next/oxroute-source.json`.
+For an exported checkout, create `source-provenance.json` with `captureWebSource`
+from `deploy/web-source.mjs` in the clean owning Git checkout before export; retain
+that manifest with the same source files. Changed or missing inputs invalidate it.
+
+`deploy/package-web-runtime.mjs SOURCE ARCHIVE REVISION` seals the compiled payload
+and automatically tests that artifact with actual browser zoom at desktop and
+narrow widths, including compact text, populated panes, menus, scrolling, composer,
+resize and saved-state reload. It requires Playwright's pinned Chromium and enough
+memory, shared memory and output capacity. `TEST_CHROMIUM_EXECUTABLE` selects an
+already prepared compatible browser. Failed runs retain diagnostics and invalidate
+prior clearance. Deployments verify the selected archive, compiled tree, source,
+maintained gate and screenshot evidence before switching the frontend.
+
 ## Native coordination
 
 Agent runtimes register `oxroute_internal` tools for bounded conversation lists,
