@@ -24,6 +24,9 @@ for(const text of [
  'About $65 for an adult ($30 application and $35 acceptance).',
  'Tickets: $12 for a child (€5 fee, $7 entry) and $40 for seniors ($15 pass and $25 meal).',
  'Range $8-$14; daily $2/day +$6 reserve.',
+ 'Tap the **$ Amount** box, then **Continue**; it shows **$115.61** available and $3,134.80 in cash.',
+ 'Open the **$ Total** field and enter **$40**, then confirm the **$ Tip** box shows $6.',
+ 'Enter the amount in the $ Cash field, then check that **$12** and **$7.50** match.',
 ]){
  const pieces=mathParts(text);assert.equal(pieces.map(part=>part.text).join(''),text);
  assert.equal(pieces.filter(part=>part.math!==undefined).length,0,'Ordinary amounts retain literal currency');

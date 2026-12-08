@@ -21,7 +21,8 @@ export function mathParts(source,escapeCurrency=false){
    for(const item of finder.findMath([text.slice(base)])){
     if(item.display===null)continue;
     const start=base+item.start.n,end=base+item.end.n,body=item.math;
-    const currency=!item.display&&text[start]==='$'&&/^\.?\d/.test(body);
+    // A closing $ is not followed by a digit and padding is on both sides or neither; anything else is prose with amounts.
+    const currency=!item.display&&text[start]==='$'&&(/^\.?\d/.test(body)||/^\s/.test(body)!==/\s$/.test(body)||/\d/.test(text[end]??''));
     if(currency){
      // Reconsider the next delimiter so a later formula remains independent.
      plain(text.slice(offset,start)+(escapeCurrency?'\\$':'$'));offset=start+1;retry=true;break;
