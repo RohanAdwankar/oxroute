@@ -1,0 +1,65 @@
+// An animated GIF is reviewed one frame per page, and feedback names the frame and its time.
+import assert from 'node:assert/strict';
+import {execFileSync, spawn} from 'node:child_process';
+import {mkdtemp, mkdir, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:net';
+import {resolve, join} from 'node:path';
+import {chromium} from 'playwright';
+import {baseEnv} from './daemon-env.mjs';
+import {fixtureState} from './fixture-state.mjs';
+assert.ok(process.env.TEST_URL && process.env.TEST_DAEMON, 'Set TEST_URL and TEST_DAEMON');
+await mkdir(resolve('.tmp'), {recursive: true});
+const root = await mkdtemp(resolve('.tmp/gif-review-'));
+const socket = createServer(); await new Promise(done => socket.listen(0, '127.0.0.1', done)); const port = socket.address().port; await new Promise(done => socket.close(done));
+const native = `http://127.0.0.1:${port}`, config = join(root, 'config.toml');
+await mkdir(join(root, 'artifacts'));
+await writeFile(config, `owner="fixture"\nlisten="127.0.0.1:${port}"\nworkspace=${JSON.stringify(root)}\n[limits]\nmin_free_bytes=0\n[paths]\ndatabase=${JSON.stringify(join(root, 'state.sqlite3'))}\nartifacts=${JSON.stringify(join(root, 'artifacts'))}\nattachments=${JSON.stringify(join(root, 'attachments'))}\n`);
+const daemon = spawn(process.env.TEST_DAEMON, [], {stdio: ['ignore', 'ignore', 'inherit'], env: {...baseEnv, OXROUTE_CONFIG: config, OXROUTE_CODEX_URL: 'ws://127.0.0.1:9', OXROUTE_CODEX_CLI: '/bin/false'}});
+let browser;
+try {
+  for (let n = 0; n < 100; n++) { try { if ((await fetch(native + '/api/health')).ok) break; } catch {} await new Promise(done => setTimeout(done, 100)); }
+  const frames = 12, rate = 4, gif = join(root, 'artifacts', 'motion.gif'), still = join(root, 'artifacts', 'still.gif');
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc=size=320x180:rate=${rate}:duration=${frames / rate}`, '-y', gif]);
+  execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=1:duration=1', '-frames:v', '1', '-y', still]);
+  const api = async (path, body) => { const r = await fetch(native + path, body === undefined ? {} : {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)}); assert.ok(r.ok, await r.clone().text()); return r.json(); };
+  const agent = await api('/api/agents', {id: `agent_${crypto.randomUUID().replaceAll('-', '')}`});
+  const review = await api(`/api/agents/${agent.id}/file-reviews`, {path: gif});
+  assert.equal(review.pages, frames); assert.equal(review.frameTimes.length, frames); assert.equal(review.frameTimes[2], 0.5);
+  const frame = async number => Buffer.from(await (await fetch(`${native}/api/agents/${agent.id}/file-reviews/${review.id}/pages/${number}`)).arrayBuffer());
+  const [first, third] = [await frame(1), await frame(3)];
+  assert.equal(first.subarray(1, 4).toString(), 'PNG'); assert.notDeepEqual(first, third, 'Each page is a different frame');
+  assert.equal((await api(`/api/agents/${agent.id}/file-reviews`, {path: still})).frameTimes, undefined, 'A single-frame GIF stays an ordinary image');
+  const state = await (await fetch(native + '/api/state')).json();
+  browser = await chromium.launch();
+  const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  await page.addInitScript(() => { window.SharedWorker = undefined; window.EventSource = class extends EventTarget { close() {} }; });
+  await page.route('**/api/**', async route => { const url = new URL(route.request().url()); await route.fulfill({response: await route.fetch({url: `${native}${url.pathname}${url.search}`})}); });
+  await page.route('**/api/state', route => route.fulfill({json: fixtureState(state, [agent])}));
+  await page.route(`**/api/agents/${agent.id}`, route => route.fulfill({json: {agent, timeline: [{id: 1, agentId: agent.id, kind: 'said', text: `![motion](/api/artifacts?path=${encodeURIComponent(gif)})`, detail: '', at: Date.now() / 1000}], delivery: 'start'}}));
+  await page.goto(`${process.env.TEST_URL}/?agent=${agent.id}`);
+  await page.getByRole('button', {name: 'motion'}).click();
+  const dialog = page.getByRole('dialog', {name: 'Image preview'});
+  const slider = dialog.getByRole('slider', {name: 'Frame'});
+  await slider.waitFor();
+  await dialog.getByText(`Frame 1 (0.00s) of ${frames}`).waitFor();
+  await dialog.getByRole('button', {name: 'Next', exact: true}).click();
+  await dialog.getByText('Frame 2 (0.25s)').waitFor();
+  await dialog.locator('main').click({position: {x: 5, y: 5}}); // focus outside any field
+  await page.keyboard.press('ArrowRight');
+  await dialog.getByText('Frame 3 (0.50s)').waitFor();
+  await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowRight');
+  await dialog.getByText('Frame 3 (0.50s)').waitFor();
+  const canvas = dialog.getByRole('img', {name: 'GIF frame 3'}).first();
+  await canvas.waitFor();
+  const box = await canvas.boundingBox();
+  await page.mouse.move(box.x + box.width * .2, box.y + box.height * .2); await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .5, box.y + box.height * .5, {steps: 4}); await page.mouse.up();
+  await dialog.getByRole('textbox', {name: 'Selection comment'}).fill('the board jumps here');
+  await dialog.getByText('Frame 3 (0.50s): Selection 1').waitFor();
+  if (process.env.SCREENSHOT) await page.screenshot({path: process.env.SCREENSHOT});
+  await dialog.getByRole('button', {name: 'Send image reply', exact: true}).click();
+  await dialog.waitFor({state: 'detached'});
+  const sent = (await api(`/api/agents/${agent.id}`)).timeline.find(entry => entry.kind === 'you');
+  assert.ok(sent.text.includes('Frame 3 (0.50s): Selection 1') && sent.text.includes('the board jumps here'), sent.text);
+  console.log('A GIF review scrubs frame by frame with a slider, buttons and arrow keys, and feedback arrives labelled with the frame and its time.');
+} finally { await browser?.close(); daemon.kill(); }

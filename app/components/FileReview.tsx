@@ -46,7 +46,7 @@ export function ReviewImage({src, alt, ...props}: ImgHTMLAttributes<HTMLImageEle
 type Point = [number, number];
 type Annotation = {style?: MarkupStyle; page: number; quote: string; region: [number, number, number, number] | null; strokes: Point[][]; comment?: string; labels?: {at: Point; text: string}[]};
 const isMark = (note: Annotation) => note.quote === "Drawing" && (note.region !== null || note.strokes.length > 0 || !!note.labels?.length);
-type Review = {agentId: string; id: string; name: string; extension: string; sha256: string; pages: number; text: string | null; status: string; feedback: string; annotations: Annotation[]};
+type Review = {agentId: string; id: string; name: string; extension: string; sha256: string; pages: number; frameTimes?: number[]; text: string | null; status: string; feedback: string; annotations: Annotation[]};
 async function response<T>(request: Promise<Response>): Promise<T> {
   const result = await request;
   if (!result.ok) throw new Error(await result.text());
@@ -137,6 +137,8 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
   const originalName = fileLocation(url)?.file.split("/").at(-1) ?? "";
   const previewImage = !!imageReview(url) || reviewable(url) && imageExtensions.includes(originalName.split(".").at(-1)?.toLowerCase() ?? "");
   const isImage = review ? imageExtensions.includes(review.extension) : previewImage;
+  const frames = review?.frameTimes?.length ?? 0;
+  const pageLabel = (number: number) => frames ? `Frame ${number} (${review!.frameTimes![number-1].toFixed(2)}s)` : `Page ${number}`;
   const pageNotes = notes.filter(note => note.page === page);
   const point = useCallback((event: {clientX: number; clientY: number}): Point => {
     const bounds = surface.current!.getBoundingClientRect();
@@ -196,7 +198,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
       const marked = notes.some(note => note.region || note.strokes.length || note.labels?.length);
       const feedback = [text, ...notes.flatMap((note,index) => note.comment?.trim() ? [`Selection ${index+1}: ${note.comment}`] : [])].filter(part => part.trim()).join("\n\n");
       if (local && !marked) {local.apply(local.file, feedback); close(); return;}
-      for (const number of new Set(isImage ? marked ? [1] : [] : notes.map(note => note.page).filter(Boolean))) {
+      for (const number of new Set(isImage && !frames ? marked ? [1] : [] : notes.map(note => note.page).filter(Boolean))) {
         const picture = new Image(); picture.src = local ? url : `${base}/pages/${number}`; await picture.decode();
         const canvas = document.createElement("canvas"); canvas.width = picture.naturalWidth; canvas.height = picture.naturalHeight;
         const context = canvas.getContext("2d")!; context.drawImage(picture, 0, 0); context.strokeStyle = MARKUP_INK; context.lineWidth = 3;
@@ -220,7 +222,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
       setReview(value); requestId.current = crypto.randomUUID(); sessionStorage.removeItem(`oxroute.fileReview.${review.id}`); if (isImage) close();
     } catch (reason) {setError(String(reason));} finally {setBusy(false);}
   }
-  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={isImage ? "Image preview" : "File review"} className="fixed inset-0 z-[100] flex flex-col bg-paper text-ink" onKeyDown={event => event.stopPropagation()} onContextMenu={event => event.stopPropagation()}>
+  return <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={isImage ? "Image preview" : "File review"} className="fixed inset-0 z-[100] flex flex-col bg-paper text-ink" onKeyDown={event => {event.stopPropagation(); const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0; if (frames && step && !(event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement)) {event.preventDefault(); setPage(current => Math.max(1, Math.min(frames, current + step)));}}} onContextMenu={event => event.stopPropagation()}>
     <header className="flex shrink-0 items-center gap-4 bg-band px-5 py-3 text-sm"><strong className="min-w-0 flex-1 truncate">{review?.name ?? (previewImage ? originalName : "Preparing file review…")}</strong>{review && <><span aria-live="polite">{review.status === "replied" ? "Reply sent" : isImage && review.status === "pending" ? "" : review.status.replaceAll("_", " ")}</span><a href={local ? url : `${base}/original`} download={review.name} aria-label="Download original" title="Download original"><Icon name="attach" /></a></>}<button type="button" aria-label="Close file review" onClick={close} className="cursor-pointer px-2">×</button></header>
     {error && <p role="alert" className="px-5 py-2 text-hold">{error}</p>}
     {!review && previewImage && <div className="min-h-0 flex-1 overflow-auto p-5">
@@ -228,7 +230,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
       <img src={url} alt="Image preview" className="mx-auto block h-auto w-full max-w-[1100px]" />
     </div>}
     {review && <><div className="flex min-h-0 flex-1 flex-col md:flex-row"><main className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {review.pages > 0 && <div className="flex shrink-0 flex-wrap items-center gap-4 px-5 py-2 text-xs">{!isImage && <><button disabled={page === 1} onClick={() => {setPage(page - 1);}}>Previous</button><span>Page {page} of {review.pages}</span><button disabled={page === review.pages} onClick={() => {setPage(page + 1);}}>Next</button></>}<MarkupTools marker={marker} onMarker={setMarker} select tool={tool} onTool={setTool} empty={!notes.some(note => note.page === page)}
+      {review.pages > 0 && <div className="flex shrink-0 flex-wrap items-center gap-4 px-5 py-2 text-xs">{(!isImage || frames > 0) && <><button disabled={page === 1} onClick={() => {setPage(page - 1);}}>Previous</button>{frames > 0 && <input type="range" aria-label="Frame" min={1} max={frames} value={page} onChange={event => setPage(Number(event.target.value))} className="w-48 accent-ink" />}<span>{pageLabel(page)} of {review.pages}</span><button disabled={page === review.pages} onClick={() => {setPage(page + 1);}}>Next</button></>}<MarkupTools marker={marker} onMarker={setMarker} select tool={tool} onTool={setTool} empty={!notes.some(note => note.page === page)}
         onUndo={() => setAnnotationState(current => {
           const previous = current.history.at(-1), index = current.notes.findLastIndex(note => note.page === page);
           return {active: null, history: current.history.slice(0,-1), notes: previous ?? current.notes.flatMap((note,i) => i !== index ? [note] : note.labels?.length ? [{...note,labels:note.labels.slice(0,-1)}] : note.strokes.length ? [{...note,strokes:note.strokes.slice(0,-1)}] : [])};
@@ -238,7 +240,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
       <div className="min-h-0 flex-1 overflow-auto p-5" onClick={() => setMenu(null)}>
         {review.text !== null ? <pre className="whitespace-pre-wrap break-words font-mono text-sm" onContextMenu={event => {const selected = window.getSelection()?.toString(); if (selected) {event.preventDefault(); setMenu({x: event.clientX, y: event.clientY, quote: selected});}}}>{review.text}</pre> : <div className="relative mx-auto w-full max-w-[1100px] bg-white">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img key={page} src={local ? url : `${base}/pages/${page}`} alt={`Document page ${page}`} onLoad={event => setSize({width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight})} className="block h-auto w-full" onError={() => setError("Could not render this page. Reopen the review to retry.")} />
+          <img key={page} src={local ? url : `${base}/pages/${page}`} alt={`${frames ? "GIF frame" : "Document page"} ${page}`} onLoad={event => setSize({width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight})} className="block h-auto w-full" onError={() => setError("Could not render this page. Reopen the review to retry.")} />
           <svg ref={surface} aria-label="Document annotations" className="absolute inset-0 h-full w-full touch-none" viewBox="0 0 1 1" preserveAspectRatio="none" style={{cursor: tool === "text" ? "text" : draw ? "crosshair" : "default"}}
             onPointerDown={event => {if (event.button !== 0) return; gestureStyle.current = marker; if (tool === "text") {event.preventDefault(); commitText(); setTyping({at: point(event), value: "", style: marker}); return;} event.preventDefault(); drawingPointer.current = event.pointerId; gesturePoints.current = [point(event)]; setGesture(gesturePoints.current); setMenu(null);}}
             >
@@ -251,7 +253,7 @@ function FileReview({agent, url, close, local}: {agent: string; url: string; clo
         </div>}
       </div>
     </main><aside className="flex min-h-0 w-full shrink-0 flex-col gap-3 bg-band p-5 md:w-80"><button type="button" aria-label="General feedback" className="text-left text-sm" onClick={() => setActive(null)}>{active === null ? isImage ? "Reply" : "Review feedback" : "Comment on selection"}</button>
-      <div className="min-h-0 max-h-52 overflow-auto text-xs">{notes.map((note, i) => !isMark(note) && <div key={i} className="mb-3 flex gap-2"><button className={`min-w-0 flex-1 text-left ${active === i ? "text-ink" : "text-mid"}`} onClick={() => {setActive(i); if (note.page) setPage(note.page); field.current?.focus();}}>{note.page ? `Page ${note.page}: ` : ""}{note.region ? `Selection ${i+1}` : note.quote}{note.comment && <span className="mt-1 block">{note.comment}</span>}</button><button aria-label={`Remove annotation ${i+1}`} onClick={() => {changeNotes(current => current.filter((_, n) => n !== i)); setActive(null);}}>×</button></div>)}</div>
+      <div className="min-h-0 max-h-52 overflow-auto text-xs">{notes.map((note, i) => !isMark(note) && <div key={i} className="mb-3 flex gap-2"><button className={`min-w-0 flex-1 text-left ${active === i ? "text-ink" : "text-mid"}`} onClick={() => {setActive(i); if (note.page) setPage(note.page); field.current?.focus();}}>{note.page ? `${pageLabel(note.page)}: ` : ""}{note.region ? `Selection ${i+1}` : note.quote}{note.comment && <span className="mt-1 block">{note.comment}</span>}</button><button aria-label={`Remove annotation ${i+1}`} onClick={() => {changeNotes(current => current.filter((_, n) => n !== i)); setActive(null);}}>×</button></div>)}</div>
       <textarea ref={field} aria-label={active === null ? "File review feedback" : "Selection comment"} placeholder={active !== null ? "Comment on this selection…" : isImage ? "Add a reply…" : "What should change?"} value={active === null ? text : notes[active]?.comment ?? ""} onChange={event => {const value=event.target.value; if (active === null) setText(value); else setNotes(current => current.map((note,i) => i === active ? {...note,comment:value} : note));}} onPointerUp={() => {if (field.current && field.current.offsetHeight !== fittedHeight.current) manualHeight.current = field.current.offsetHeight;}} className="w-full shrink-0 resize-y overflow-auto bg-paper p-3 text-sm outline-none" /><div className="flex justify-end gap-2">
       <button type="button" aria-label={local ? "Apply image annotations" : isImage ? "Send image reply" : "Request revision"} title={busy ? "Saving" : local ? "Apply annotations" : isImage ? "Send reply" : "Request revision"} aria-busy={busy} disabled={busy || (!isImage && !text.trim() && !notes.some(note => note.comment?.trim()))} onClick={() => void decide(isImage ? "replied" : "changes_requested")} className="flex h-9 w-9 cursor-pointer items-center justify-center bg-paper disabled:opacity-40"><span className={busy ? "animate-spin" : ""}><Icon name={busy ? "refresh" : local ? "tick" : isImage ? "send" : "pen"} /></span></button>
       {!isImage && <button type="button" aria-label="Approve this version" title="Approve" aria-busy={busy} disabled={busy} onClick={() => void decide("approved")} className="flex h-9 w-9 cursor-pointer items-center justify-center bg-ink text-paper disabled:opacity-40"><Icon name="tick" /></button>}

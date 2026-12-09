@@ -20,6 +20,9 @@ pub struct Review {
     sha256: String,
     extension: String,
     pages: usize,
+    /// Presentation time in seconds of each frame of an animated GIF, one per page.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    frame_times: Vec<f64>,
     text: Option<String>,
     status: String,
     feedback: String,
@@ -96,7 +99,7 @@ pub async fn create(State(hub): Hubs, Path(agent): Path<String>, Json(body): Jso
         tokio::fs::remove_file(temporary).await?;
         return Ok(Json(review));
     }
-    let mut review = Review { id, agent_id: agent, name, sha256, extension, pages: 0, text: None, status: "pending".into(), feedback: String::new(), annotations: json!([]), decided_at: None, request_id: String::new() };
+    let mut review = Review { id, agent_id: agent, name, sha256, extension, pages: 0, frame_times: vec![], text: None, status: "pending".into(), feedback: String::new(), annotations: json!([]), decided_at: None, request_id: String::new() };
     let folder = directory(&hub, &review);
     tokio::fs::create_dir_all(&folder).await?;
     let saved = folder.join(format!("source.{}", review.extension));
@@ -115,6 +118,13 @@ pub async fn create(State(hub): Hubs, Path(agent): Path<String>, Json(body): Jso
         review.pages = info.lines().find_map(|line| line.strip_prefix("Pages:").and_then(|value| value.trim().parse().ok())).context("No pages in document")?;
     } else if IMAGE_EXTENSIONS.contains(&review.extension.as_str()) {
         review.pages = 1;
+        if review.extension == "gif" {
+            // An animated GIF is reviewed one frame per page.
+            let mut command = Command::new("ffprobe");
+            command.args(["-v", "error", "-select_streams", "v", "-show_entries", "frame=pts_time", "-of", "csv=p=0"]).arg(&saved);
+            let times: Vec<f64> = run(command).await?.lines().filter_map(|line| line.trim().parse().ok()).collect();
+            if times.len() > 1 { review.pages = times.len(); review.frame_times = times; }
+        }
     } else {
         review.text = Some(tokio::fs::read_to_string(saved).await.context("Text review requires UTF-8")?);
     }
@@ -131,15 +141,21 @@ pub async fn page(State(hub): Hubs, Path((agent, id, page)): Path<(String, Strin
     let review = record(&hub, &agent, &id)?;
     ensure!(page > 0 && page <= review.pages, "No such page");
     let folder = directory(&hub, &review);
-    if IMAGE_EXTENSIONS.contains(&review.extension.as_str()) {
+    if IMAGE_EXTENSIONS.contains(&review.extension.as_str()) && review.frame_times.is_empty() {
         return attachment_response(&folder.join(format!("source.{}", review.extension)), oxroute_core::model::attachment_mime(&review.name), &headers).await;
     }
     let target = folder.join(format!("page-{page}.png"));
     {
         let _guard = RENDER.lock().await;
         if !target.exists() {
-            let mut command = Command::new("pdftoppm");
-            command.args(["-f", &page.to_string(), "-l", &page.to_string(), "-scale-to", "1600", "-png", "-singlefile"]).arg(folder.join("source.pdf")).arg(folder.join(format!("page-{page}")));
+            let mut command;
+            if review.frame_times.is_empty() {
+                command = Command::new("pdftoppm");
+                command.args(["-f", &page.to_string(), "-l", &page.to_string(), "-scale-to", "1600", "-png", "-singlefile"]).arg(folder.join("source.pdf")).arg(folder.join(format!("page-{page}")));
+            } else {
+                command = Command::new("ffmpeg");
+                command.args(["-v", "error", "-y", "-i"]).arg(folder.join("source.gif")).args(["-vf", &format!("select=eq(n\\,{})", page - 1), "-frames:v", "1"]).arg(&target);
+            }
             run(command).await?;
         }
     }
@@ -190,7 +206,7 @@ pub async fn decide(State(hub): Hubs, Path((agent, id)): Path<(String, String)>,
     if review.request_id == body.request_id { return Ok(Json(review)); }
     let comments = body.annotations.iter().enumerate().filter(|(_, note)| note.quote != "Drawing" || (note.region.is_none() && note.strokes.is_empty() && note.labels.is_empty())).map(|(index, note)| {
         let context = if note.region.is_some() { format!("Selection {}", index+1) } else { note.quote.clone() };
-        format!("{}{}{}", if note.page > 0 { format!("Page {}: ", note.page) } else { String::new() }, context, if note.comment.is_empty() { String::new() } else { format!("\n{}", note.comment) })
+        format!("{}{}{}", match review.frame_times.get(note.page.wrapping_sub(1)) { Some(time) => format!("Frame {} ({time:.2}s): ", note.page), None if note.page > 0 => format!("Page {}: ", note.page), None => String::new() }, context, if note.comment.is_empty() { String::new() } else { format!("\n{}", note.comment) })
     }).collect::<Vec<_>>().join("\n\n");
     let status = match body.status.as_str() { "approved" => "Approved", "changes_requested" => "Revision requested", _ => "Image reply" };
     let mut message = if body.status == "replied" { format!("{status}: {}", review.name) }
