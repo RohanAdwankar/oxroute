@@ -1,6 +1,6 @@
-//! Gmail is hidden from agents until the user grants a time-boxed window.
+//! Gmail is hidden from agents until the user grants a time-boxed window; Focus can be given a standing one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 
@@ -15,14 +15,19 @@ pub struct GmailRequest {
     pub agent_id: String,
     pub reason: String,
     pub at: f64,
+    /// When the request last appeared in Slack, so a re-ask can bring back a card that was never shown.
+    #[serde(default)]
+    pub shown: f64,
 }
 
-/// Pending requests and the expiry time of each agent's active grant.
+/// Pending requests, the expiry of each agent's two hour window, and the agents the user has given standing access.
 #[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GmailAccess {
     pub requests: Vec<GmailRequest>,
     pub grants: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub standing: BTreeSet<String>,
 }
 
 impl Hub {
@@ -37,7 +42,7 @@ impl Hub {
     }
 
     pub fn gmail_allowed(&self, agent_id: &str) -> bool {
-        self.gmail_access().is_ok_and(|access| access.grants.contains_key(agent_id))
+        self.gmail_access().is_ok_and(|access| access.grants.contains_key(agent_id) || access.standing.contains(agent_id))
     }
 
     fn change_gmail_access<T>(&self, change: impl FnOnce(&mut GmailAccess) -> T) -> Result<T> {
@@ -49,37 +54,45 @@ impl Hub {
         Ok(out)
     }
 
-    /// Ask for a window. An agent with a request already waiting gets that one back.
+    /// Ask for a window. An agent with a request already waiting gets that one back, and its card returns to Slack if it has not been there lately.
     pub async fn request_gmail_access(&self, agent_id: &str, reason: &str) -> Result<GmailRequest> {
         anyhow::ensure!(self.store.agent(agent_id)?.is_some(), "no such agent");
-        let request = self.change_gmail_access(|access| {
-            if let Some(existing) = access.requests.iter().find(|request| request.agent_id == agent_id) {
-                return (existing.clone(), false);
+        anyhow::ensure!(!self.gmail_allowed(agent_id), "Gmail access is already granted");
+        let (request, announce) = self.change_gmail_access(|access| {
+            let current = now();
+            if let Some(existing) = access.requests.iter_mut().find(|request| request.agent_id == agent_id) {
+                let stale = existing.shown < current - 600.;
+                if stale { existing.shown = current; }
+                return (existing.clone(), stale);
             }
-            let request = GmailRequest { id: uuid::Uuid::new_v4().to_string(), agent_id: agent_id.into(), reason: reason.trim().chars().take(500).collect(), at: now() };
+            let request = GmailRequest { id: uuid::Uuid::new_v4().to_string(), agent_id: agent_id.into(), reason: reason.trim().chars().take(500).collect(), at: current, shown: current };
             access.requests.push(request.clone());
             (request, true)
         })?;
-        if request.1 {
-            self.record(agent_id, EntryKind::Notice, "Requested Gmail access for 2 hours; waiting for approval in the inbox.", "", "");
-            if let Err(error) = self.show_gmail_request(&request.0).await {
+        if announce {
+            self.record(agent_id, EntryKind::Notice, "Requested Gmail access; waiting for approval in the inbox.", "", "");
+            if let Err(error) = self.show_gmail_request(&request).await {
                 tracing::warn!(%error, "could not show the Gmail request in Slack");
             }
         }
-        Ok(request.0)
+        Ok(request)
     }
 
     /// Only the user decides; approval opens a two hour window for that agent.
-    pub async fn decide_gmail_access(self: &Arc<Self>, id: &str, approve: bool) -> Result<()> {
+    pub async fn decide_gmail_access(self: &Arc<Self>, id: &str, approve: bool, always: bool) -> Result<()> {
+        let focus = self.focus_agent_id()?;
         let request = self.change_gmail_access(|access| {
             let at = access.requests.iter().position(|request| request.id == id)?;
+            if always && focus.as_deref() != Some(access.requests[at].agent_id.as_str()) { return Some(Err(anyhow::anyhow!("only Focus can be given standing access"))); }
             let request = access.requests.remove(at);
-            if approve {
-                access.grants.insert(request.agent_id.clone(), now() + WINDOW_SECONDS);
+            match (approve, always) {
+                (true, true) => { access.standing.insert(request.agent_id.clone()); }
+                (true, false) => { access.grants.insert(request.agent_id.clone(), now() + WINDOW_SECONDS); }
+                _ => {}
             }
-            Some(request)
-        })?.context("no such request")?;
-        let text = if approve { "Gmail access is granted for the next 2 hours. Read it only for the work you asked about; it ends automatically." } else { "Gmail access was declined." };
+            Some(Ok(request))
+        })?.context("no such request")??;
+        let text = if approve && always { "Gmail access is granted until the user revokes it. It is read-only; read it only for the work you were asked to do." } else if approve { "Gmail access is granted for the next 2 hours. Read it only for the work you asked about; it ends automatically." } else { "Gmail access was declined." };
         self.say_to_annotated(&request.agent_id, text, vec![], true, "gmail-access", "").await
     }
 
@@ -88,14 +101,20 @@ impl Hub {
         let Some(source) = self.source(&target.source) else { return Ok(()) };
         let name = self.store.agent(&request.agent_id)?.map_or_else(|| "An agent".into(), |agent| agent.name);
         let reason = if request.reason.is_empty() { String::new() } else { format!(": {}", request.reason) };
-        let (allow, decline) = (format!("{COMMAND}allow:{}", request.id), format!("{COMMAND}decline:{}", request.id));
-        source.choice_buttons(&target, &format!("{name} asks to read Gmail for 2 hours{reason}"), &[("Allow 2 hours", &allow), ("Decline", &decline)]).await
+        let button = |choice: &str| format!("{COMMAND}{choice}:{}", request.id);
+        let (allow, always, decline) = (button("allow"), button("always"), button("decline"));
+        let mut choices = vec![("Allow 2 hours", allow.as_str())];
+        if self.focus_agent_id()?.as_deref() == Some(request.agent_id.as_str()) { choices.push(("Always allow", always.as_str())); }
+        choices.push(("Decline", decline.as_str()));
+        source.choice_buttons(&target, &format!("{name} asks to read Gmail{reason}"), &choices).await
     }
 
     /// A button click arrives as a command from the Slack owner; anything else is not ours.
     pub(super) async fn gmail_command(self: &Arc<Self>, name: &str) -> Option<String> {
-        let (approve, id) = name.strip_prefix(COMMAND)?.split_once(':').map(|(choice, id)| (choice == "allow", id))?;
-        Some(match self.decide_gmail_access(id, approve).await {
+        let (choice, id) = name.strip_prefix(COMMAND)?.split_once(':')?;
+        let (approve, always) = (choice != "decline", choice == "always");
+        Some(match self.decide_gmail_access(id, approve, always).await {
+            Ok(()) if always => "Gmail allowed until you revoke it.".into(),
             Ok(()) if approve => "Gmail allowed for 2 hours.".into(),
             Ok(()) => "Gmail access declined.".into(),
             Err(_) => "This request was already decided.".into(),
@@ -103,6 +122,6 @@ impl Hub {
     }
 
     pub fn revoke_gmail_access(&self, agent_id: &str) -> Result<()> {
-        self.change_gmail_access(|access| access.grants.remove(agent_id)).map(|_| ())
+        self.change_gmail_access(|access| (access.grants.remove(agent_id), access.standing.remove(agent_id))).map(|_| ())
     }
 }

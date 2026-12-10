@@ -733,6 +733,42 @@ async fn only_the_slack_owner_can_open_gmail_from_a_button() {
 }
 
 #[tokio::test]
+async fn only_focus_can_hold_standing_gmail_access_and_only_through_a_user_decision() {
+    let w = world(Mode::Ask, false).await;
+    w.hub.store.set("dashboard", "slack\u{1f}D1\u{1f}status").unwrap();
+    let focus = w.hub.ensure_focus_agent().await.unwrap();
+    let other = w.hub.create_agent(None).unwrap();
+    for agent in [&other] { w.hub.store.bind("slack", "D1", &format!("thread-{}", agent.id), &agent.id).unwrap(); }
+    let asked = w.hub.request_gmail_access(&other.id, "Read one thread").await.unwrap();
+    assert!(w.hub.decide_gmail_access(&asked.id, true, true).await.is_err(), "other agents keep the two hour gate");
+    assert!(!w.hub.gmail_allowed(&other.id) && w.hub.gmail_access().unwrap().requests.len() == 1, "the refused decision leaves the request pending");
+    let first = w.hub.request_gmail_access(&focus.id, "Read the onboarding email").await.unwrap();
+    assert!(!w.hub.gmail_allowed(&focus.id), "asking opens nothing, even for Focus");
+    assert!(settle(|| w.posts.lock().unwrap().choices.len() == 2).await);
+    let labels: Vec<Vec<String>> = w.posts.lock().unwrap().choices.iter().map(|(_, buttons)| buttons.iter().map(|(label, _)| label.clone()).collect()).collect();
+    assert!(labels.iter().any(|buttons| buttons.contains(&"Always allow".to_string())) && labels.iter().any(|buttons| !buttons.contains(&"Always allow".to_string())), "only Focus's card offers standing access");
+    w.hub.request_gmail_access(&focus.id, "Read the onboarding email").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(w.posts.lock().unwrap().choices.len(), 2, "a repeated ask does not repeat a card that was just shown");
+    w.hub.decide_gmail_access(&first.id, true, true).await.unwrap();
+    assert!(w.hub.gmail_allowed(&focus.id) && w.hub.gmail_access().unwrap().grants.is_empty(), "standing access has no expiry");
+    assert!(w.hub.request_gmail_access(&focus.id, "Again").await.is_err(), "no card is needed while access stands");
+    w.hub.revoke_gmail_access(&focus.id).unwrap();
+    assert!(!w.hub.gmail_allowed(&focus.id), "the user can revoke it");
+}
+
+#[tokio::test]
+async fn a_request_from_before_cards_existed_gets_its_card_when_asked_again() {
+    let w = world(Mode::Ask, false).await;
+    let agent = w.hub.create_agent(None).unwrap();
+    w.hub.store.bind("slack", "D1", "existing-thread", &agent.id).unwrap();
+    w.hub.store.set("gmail-access", &serde_json::json!({"requests": [{"id": "old", "agentId": agent.id, "reason": "", "at": 1.0}], "grants": {}}).to_string()).unwrap();
+    let again = w.hub.request_gmail_access(&agent.id, "Read one thread").await.unwrap();
+    assert_eq!(again.id, "old");
+    assert!(settle(|| w.posts.lock().unwrap().choices.len() == 1).await, "the stale request shows its card");
+}
+
+#[tokio::test]
 async fn gmail_is_closed_to_agents_until_the_user_opens_a_window() {
     let w = world(Mode::Ask, false).await;
     let agent = w.hub.create_agent(None).unwrap();
@@ -741,10 +777,10 @@ async fn gmail_is_closed_to_agents_until_the_user_opens_a_window() {
     let again = w.hub.request_gmail_access(&agent.id, "Summarize another thread").await.unwrap();
     assert_eq!(first.id, again.id, "one pending request per agent");
     assert!(!w.hub.gmail_allowed(&agent.id), "asking opens nothing");
-    w.hub.decide_gmail_access(&first.id, false).await.unwrap();
+    w.hub.decide_gmail_access(&first.id, false, false).await.unwrap();
     assert!(!w.hub.gmail_allowed(&agent.id) && w.hub.gmail_access().unwrap().requests.is_empty());
     let second = w.hub.request_gmail_access(&agent.id, "Summarize one thread").await.unwrap();
-    w.hub.decide_gmail_access(&second.id, true).await.unwrap();
+    w.hub.decide_gmail_access(&second.id, true, false).await.unwrap();
     assert!(w.hub.gmail_allowed(&agent.id));
     let until = w.hub.gmail_access().unwrap().grants[&agent.id];
     assert!((until - now() - 7200.).abs() < 60., "the window is two hours");

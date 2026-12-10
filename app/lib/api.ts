@@ -85,7 +85,7 @@ export const api = {
   presentation:()=>call<DetailView>("/api/settings"),
   changePresentation:(mutation:DetailMutation)=>post<DetailView>("/api/settings",mutation),
   gmailAccess: () => call<GmailAccess>("/api/gmail-access"),
-  decideGmail: (id: string, approve: boolean) => post<{saved: boolean}>(`/api/gmail-access/${encodeURIComponent(id)}/decision`, {approve}),
+  decideGmail: (id: string, approve: boolean, always = false) => post<{saved: boolean}>(`/api/gmail-access/${encodeURIComponent(id)}/decision`, {approve, always}),
   revokeGmail: (agentId: string) => post<{saved: boolean}>("/api/gmail-access/revoke", {agentId}),
   openFocus: () => post<Agent>("/api/focus/agent", {}),
   finishFocusBatch: (entryId: number, agentIds: string[]) => post<{queued:boolean}>("/api/focus/batches", {entryId,agentIds}),

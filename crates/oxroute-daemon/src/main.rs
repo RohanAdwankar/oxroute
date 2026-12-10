@@ -745,7 +745,9 @@ async fn set_intake_policy(State(hub):Hubs,Json(body):Json<oxroute_core::hub::In
     hub.set_intake_policy(body).await?;Ok(Json(json!({"saved":true})))
 }
 
-async fn gmail_access(State(hub):Hubs)->Result<Json<oxroute_core::hub::GmailAccess>,Failed> {Ok(Json(hub.gmail_access()?))}
+async fn gmail_access(State(hub):Hubs)->Result<Json<serde_json::Value>,Failed> {
+    Ok(Json(json!({"access":hub.gmail_access()?,"focusAgentId":hub.focus_agent_id()?})))
+}
 #[derive(Deserialize,utoipa::ToSchema)]
 #[serde(rename_all="camelCase")]
 struct GmailRequestBody { agent_id:String, #[serde(default)] reason:String }
@@ -755,9 +757,9 @@ async fn request_gmail_access(State(hub):Hubs,Json(body):Json<GmailRequestBody>)
     Ok(Json(hub.request_gmail_access(&body.agent_id,&body.reason).await?))
 }
 #[derive(Deserialize)]
-struct GmailDecisionBody { approve:bool }
+struct GmailDecisionBody { approve:bool, #[serde(default)] always:bool }
 async fn decide_gmail_access(State(hub):Hubs,Path(id):Path<String>,Json(body):Json<GmailDecisionBody>)->Result<Json<serde_json::Value>,Failed> {
-    hub.decide_gmail_access(&id,body.approve).await?;Ok(Json(json!({"saved":true})))
+    hub.decide_gmail_access(&id,body.approve,body.always).await?;Ok(Json(json!({"saved":true})))
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
