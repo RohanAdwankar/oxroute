@@ -301,6 +301,8 @@ struct Posts {
     threads: Vec<String>,
     retitled: Vec<String>,
     buttons: Vec<(String, String, String)>,
+    choices: Vec<(String, Vec<(String, String)>)>,
+    inbox: Option<Inbox>,
 }
 
 struct FakeSource {
@@ -316,7 +318,8 @@ impl Source for FakeSource {
         "slack"
     }
 
-    async fn run(&self, _inbox: Inbox) -> Result<()> {
+    async fn run(&self, inbox: Inbox) -> Result<()> {
+        self.posts.lock().unwrap().inbox = Some(inbox);
         // A real source blocks here for the life of the process.
         std::future::pending::<()>().await;
         Ok(())
@@ -334,6 +337,11 @@ impl Source for FakeSource {
             .replies
             .push((target.thread_key.clone(), text.to_string()));
         Ok(Reply { permalink: format!("https://example/{}", target.thread_key), messages: vec![Posted { conversation: target.conversation.clone(), id: format!("reply-{}", new_id("post")) }] })
+    }
+
+    async fn choice_buttons(&self, _target: &Target, text: &str, choices: &[(&str, &str)]) -> Result<()> {
+        self.posts.lock().unwrap().choices.push((text.into(), choices.iter().map(|(label, action)| (label.to_string(), action.to_string())).collect()));
+        Ok(())
     }
 
     async fn link_button(&self, target: &Target, title: &str, url: &str) -> Result<String> {
@@ -696,6 +704,32 @@ async fn background_failures_remain_local_and_empty_completions_stay_quiet() {
             assert_eq!(w.hub.store.timeline(&agent.id,100).unwrap().iter().filter(|entry|entry.kind==EntryKind::Notice).count()-notices,usize::from(status=="failed"));
         }
     }
+}
+
+#[tokio::test]
+async fn only_the_slack_owner_can_open_gmail_from_a_button() {
+    let w = world(Mode::Ask, false).await;
+    let agent = w.hub.create_agent(None).unwrap();
+    w.hub.store.bind("slack", "D1", "existing-thread", &agent.id).unwrap();
+    let request = w.hub.request_gmail_access(&agent.id, "Summarize one thread").await.unwrap();
+    assert!(settle(|| !w.posts.lock().unwrap().choices.is_empty()).await, "the request reaches Slack with buttons");
+    let (text, buttons) = w.posts.lock().unwrap().choices[0].clone();
+    assert!(text.contains("Summarize one thread") && buttons.len() == 2 && buttons.iter().all(|(_, action)| action.contains(&request.id)));
+    assert!(settle(|| w.posts.lock().unwrap().inbox.is_some()).await);
+    let click = |action: String, user: String| {
+        let inbox = w.posts.lock().unwrap().inbox.clone().unwrap();
+        async move {
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            inbox.send(oxroute_core::source::SourceEvent::Command { name: action, user, reply }).unwrap();
+            answer.await.unwrap()
+        }
+    };
+    let allow = buttons[0].1.clone();
+    assert_eq!(click(allow.clone(), "U_STRANGER".into()).await, "not authorized");
+    assert!(!w.hub.gmail_allowed(&agent.id), "only the owner's click opens the window");
+    click(allow.clone(), w.hub.config.owner.clone()).await;
+    assert!(w.hub.gmail_allowed(&agent.id));
+    assert!(click(allow, w.hub.config.owner.clone()).await.contains("already decided"));
 }
 
 #[tokio::test]

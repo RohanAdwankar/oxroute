@@ -272,6 +272,23 @@ impl SlackSource {
                         let _ = inbox.send(SourceEvent::Arrived{signal:Box::new(signal),metadata:Some(event.clone())});
                     }
                 }
+                Some("interactive") => {
+                    let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
+                    if payload.get("type").and_then(Value::as_str) != Some("block_actions") { continue; }
+                    let name = payload.pointer("/actions/0/action_id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let user = payload.pointer("/user/id").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let response_url = payload.get("response_url").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let (reply, answer) = oneshot::channel();
+                    let _ = inbox.send(SourceEvent::Command { name, user, reply });
+                    let http = self.http.clone();
+                    tokio::spawn(async move {
+                        if let Ok(text) = answer.await {
+                            if !response_url.is_empty() {
+                                let _ = http.post(&response_url).json(&json!({ "text": text, "replace_original": true })).send().await;
+                            }
+                        }
+                    });
+                }
                 Some("slash_commands") => {
                     let payload = envelope.get("payload").cloned().unwrap_or(Value::Null);
                     let name = payload
@@ -403,6 +420,15 @@ impl Source for SlackSource {
                     "url": url, "action_id": "review_changes"}}]
         })).await?;
         self.permalink(&target.conversation, response["ts"].as_str().context("Slack returned no message timestamp")?).await
+    }
+
+    async fn choice_buttons(&self, target: &Target, text: &str, choices: &[(&str, &str)]) -> Result<()> {
+        let buttons: Vec<Value> = choices.iter().map(|(label, action)| json!({"type": "button", "text": {"type": "plain_text", "text": label}, "action_id": action})).collect();
+        self.call("chat.postMessage", json!({
+            "channel": target.conversation, "thread_ts": target.thread_key, "text": text,
+            "blocks": [{"type": "section", "text": {"type": "plain_text", "text": text}}, {"type": "actions", "elements": buttons}]
+        })).await?;
+        Ok(())
     }
 
     async fn post_status(&self, target: &Target, text: &str) -> Result<Posted> {
@@ -870,6 +896,33 @@ mod tests {
             tokio::spawn(async move{tokio::time::sleep(Duration::from_millis(10)).await;let _=events.send(crate::agent::HarnessEvent::Message{session:session.clone(),text:"Source processing completed.".into(),final_answer:true});let _=events.send(crate::agent::HarnessEvent::TurnFinished{session,status:"completed".into()});});Ok(id)
         }
         async fn interrupt(&self,_:&str,_:&str)->Result<()> {Ok(())}
+    }
+
+    #[tokio::test]
+    async fn a_button_click_becomes_a_command_from_the_clicking_user_and_replaces_the_buttons() {
+        let socket_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let socket_url=format!("ws://{}",socket_listener.local_addr().unwrap());
+        let api_listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api=format!("http://{}",api_listener.local_addr().unwrap());
+        let replaced=std::sync::Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let seen=replaced.clone();
+        let router=axum::Router::new()
+            .route("/apps.connections.open",axum::routing::post(move||{let url=socket_url.clone();async move{axum::Json(json!({"ok":true,"url":url}))}}))
+            .route("/response",axum::routing::post(move|axum::Json(body):axum::Json<Value>|{let seen=seen.clone();async move{seen.lock().unwrap().push(body);"ok"}}));
+        let server=tokio::spawn(async move{axum::serve(api_listener,router).await.unwrap()});
+        let mut slack=SlackSource::new("fixture-app","fixture-bot","U_ME");slack.api=api.clone();
+        let (inbox,mut received)=tokio::sync::mpsc::unbounded_channel();
+        let intake=tokio::spawn(async move{slack.pump(&inbox).await});
+        let (stream,_)=socket_listener.accept().await.unwrap();let mut socket=tokio_tungstenite::accept_async(stream).await.unwrap();
+        let payload=json!({"type":"block_actions","user":{"id":"U_CLICKER"},"actions":[{"action_id":"choice:one"}],"response_url":format!("{api}/response")});
+        socket.send(Message::Text(json!({"type":"interactive","envelope_id":"click","payload":payload}).to_string())).await.unwrap();
+        let ack=socket.next().await.unwrap().unwrap();let ack:Value=serde_json::from_str(ack.to_text().unwrap()).unwrap();assert_eq!(ack["envelope_id"],"click");
+        let SourceEvent::Command{name,user,reply}=tokio::time::timeout(Duration::from_secs(2),received.recv()).await.unwrap().unwrap() else{panic!("expected a command")};
+        assert_eq!((name.as_str(),user.as_str()),("choice:one","U_CLICKER"),"the hub, not the transport, decides whether the clicker is the owner");
+        reply.send("Done.".into()).unwrap();
+        for _ in 0..40 {if !replaced.lock().unwrap().is_empty(){break;}tokio::time::sleep(Duration::from_millis(50)).await;}
+        assert_eq!(replaced.lock().unwrap()[0],json!({"text":"Done.","replace_original":true}));
+        intake.abort();server.abort();
     }
 
     #[tokio::test]

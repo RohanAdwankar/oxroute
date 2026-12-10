@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use super::*;
 
 const KEY: &str = "gmail-access";
+const COMMAND: &str = "gmail-access:";
 const WINDOW_SECONDS: f64 = 7200.;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -61,7 +62,7 @@ impl Hub {
         })?;
         if request.1 {
             self.record(agent_id, EntryKind::Notice, "Requested Gmail access for 2 hours; waiting for approval in the inbox.", "", "");
-            if let Err(error) = self.show_gmail_request(agent_id).await {
+            if let Err(error) = self.show_gmail_request(&request.0).await {
                 tracing::warn!(%error, "could not show the Gmail request in Slack");
             }
         }
@@ -82,13 +83,23 @@ impl Hub {
         self.say_to_annotated(&request.agent_id, text, vec![], true, "gmail-access", "").await
     }
 
-    async fn show_gmail_request(&self, agent_id: &str) -> Result<()> {
-        let Some(target) = self.home_target(agent_id).await.filter(|target| target.source == crate::source::slack::SOURCE) else { return Ok(()) };
+    async fn show_gmail_request(&self, request: &GmailRequest) -> Result<()> {
+        let Some(target) = self.home_target(&request.agent_id).await.filter(|target| target.source == crate::source::slack::SOURCE) else { return Ok(()) };
         let Some(source) = self.source(&target.source) else { return Ok(()) };
-        let mut url = reqwest::Url::parse(&self.config.web_url)?;
-        url.query_pairs_mut().append_pair("agent", agent_id);
-        source.link_button(&target, "Review Gmail access request", url.as_str()).await?;
-        Ok(())
+        let name = self.store.agent(&request.agent_id)?.map_or_else(|| "An agent".into(), |agent| agent.name);
+        let reason = if request.reason.is_empty() { String::new() } else { format!(": {}", request.reason) };
+        let (allow, decline) = (format!("{COMMAND}allow:{}", request.id), format!("{COMMAND}decline:{}", request.id));
+        source.choice_buttons(&target, &format!("{name} asks to read Gmail for 2 hours{reason}"), &[("Allow 2 hours", &allow), ("Decline", &decline)]).await
+    }
+
+    /// A button click arrives as a command from the Slack owner; anything else is not ours.
+    pub(super) async fn gmail_command(self: &Arc<Self>, name: &str) -> Option<String> {
+        let (approve, id) = name.strip_prefix(COMMAND)?.split_once(':').map(|(choice, id)| (choice == "allow", id))?;
+        Some(match self.decide_gmail_access(id, approve).await {
+            Ok(()) if approve => "Gmail allowed for 2 hours.".into(),
+            Ok(()) => "Gmail access declined.".into(),
+            Err(_) => "This request was already decided.".into(),
+        })
     }
 
     pub fn revoke_gmail_access(&self, agent_id: &str) -> Result<()> {

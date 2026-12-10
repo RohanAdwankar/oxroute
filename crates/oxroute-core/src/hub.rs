@@ -1853,7 +1853,7 @@ impl Hub {
                     Mode::Auto => "New non-Slack signals now start an agent on their own.".into(),
                 }
             }
-            other => format!("unknown command /{other}"),
+            other => match self.gmail_command(other).await { Some(answer) => answer, None => format!("unknown command /{other}") },
         }
     }
 

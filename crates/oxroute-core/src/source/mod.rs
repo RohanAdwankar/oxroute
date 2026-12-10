@@ -66,6 +66,12 @@ pub trait Source: Send + Sync {
         anyhow::bail!("{} cannot show link buttons", self.name())
     }
 
+    /// Post a message whose buttons come back as commands named by their action ids, from the owner only.
+    async fn choice_buttons(&self, target: &Target, text: &str, choices: &[(&str, &str)]) -> Result<()> {
+        let _ = (target, text, choices);
+        anyhow::bail!("{} cannot show choice buttons", self.name())
+    }
+
     /// Post a message we intend to rewrite and then delete.
     async fn post_status(&self, target: &Target, text: &str) -> Result<Posted>;
 
